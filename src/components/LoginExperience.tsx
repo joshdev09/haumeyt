@@ -265,16 +265,16 @@ export function LoginExperience() {
   const prefersReducedMotion = useReducedMotion();
 
   return (
-    <div className="relative flex min-h-dvh flex-col overflow-hidden bg-[#FAFAFB] text-[#0F0F13]">
+    <div className="relative flex min-h-dvh flex-col overflow-hidden bg-[#F7F6F3] editorial-grid-bg text-[#0F0F13]">
       <LoginFluidCanvas />
 
       {/* Clean Top Bar (No H Badge) */}
       <header className="relative z-10 mx-auto flex w-full max-w-5xl items-center justify-between px-4 py-5 sm:px-8">
         <div>
-          <span className="block text-xl font-bold tracking-tight text-[#0F0F13]">
+          <span className="block text-sm font-bold tracking-tight text-[#0F0F13]">
             HAUmeyt
           </span>
-          <span className="block text-xs font-medium text-zinc-600">
+          <span className="block text-xs text-zinc-600">
             Holy Angel University
           </span>
         </div>
@@ -289,13 +289,13 @@ export function LoginExperience() {
           className="space-y-6"
         >
           {/* Editorial Headline */}
-          <div className="space-y-2 text-center">
-            <h1 className="text-3xl font-bold tracking-tight text-[#0F0F13] sm:text-4xl">
+          <div className="space-y-2 text-center sm:text-left">
+            <h1 className="text-2xl font-semibold tracking-tight text-[#0F0F13] sm:text-3xl">
               Welcome to HAUmeyt.
             </h1>
-            <p className="text-sm leading-relaxed text-zinc-700">
+            <p className="text-sm leading-relaxed text-zinc-600">
               Use your{" "}
-              <span className="font-semibold text-zinc-950">
+              <span className="font-medium text-zinc-900">
                 @student.hau.edu.ph
               </span>{" "}
               email to get a verification code in Outlook.
@@ -303,7 +303,7 @@ export function LoginExperience() {
           </div>
 
           {/* Auth Card */}
-          <div className="overflow-hidden rounded-3xl border border-zinc-200/90 bg-white/94 p-5 text-[#0F0F13] shadow-xl shadow-zinc-950/8 backdrop-blur-md sm:p-7">
+          <div className="overflow-hidden rounded-3xl border border-zinc-200/90 bg-white p-5 shadow-sm sm:p-7">
             <AnimatePresence mode="wait">
               {!otpChallenge ? (
                 <motion.form
@@ -382,7 +382,7 @@ export function LoginExperience() {
                     disabled={isSendingOtp}
                     aria-busy={isSendingOtp}
                     whileTap={{ scale: 0.985 }}
-                    className="inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-[#7B1113] px-5 py-3.5 text-sm font-semibold text-white transition hover:bg-[#5E0C0E] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] disabled:cursor-not-allowed disabled:opacity-60"
+                    className="inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-[#0F0F13] px-5 py-3.5 text-sm font-medium text-white transition hover:bg-zinc-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] disabled:cursor-not-allowed disabled:opacity-60"
                   >
                     <span>
                       {isSendingOtp
@@ -487,7 +487,7 @@ export function LoginExperience() {
                         disabled={isVerifyingOtp || combinedOtp.length < 6}
                         aria-busy={isVerifyingOtp}
                         whileTap={{ scale: 0.985 }}
-                        className="inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-[#7B1113] px-5 py-3.5 text-sm font-semibold text-white transition hover:bg-[#5E0C0E] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] disabled:cursor-not-allowed disabled:opacity-50"
+                        className="inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-[#0F0F13] px-5 py-3.5 text-sm font-medium text-white transition hover:bg-zinc-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         <KeyRound className="h-4 w-4" strokeWidth={1.5} />
                         <span>
@@ -526,7 +526,7 @@ export function LoginExperience() {
             </AnimatePresence>
           </div>
 
-          <p className="text-center text-xs font-medium text-zinc-700">
+          <p className="text-center text-xs text-zinc-600">
             For verified Holy Angel University students only
           </p>
         </motion.div>

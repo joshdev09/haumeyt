@@ -143,12 +143,9 @@ const FRAGMENT_SHADER = `
                blobField(p - vec2(0.0, eps), aspect, mouseScaled, t);
     vec3 normal = normalize(vec3(-dx, -dy, 0.055));
 
-    // Clean white paper canvas (#FAFAFB)
-    vec3 bg = vec3(0.980, 0.980, 0.984);
-
-    // Soft ambient rose-maroon cast shadow on white around liquid edges
-    float shadow = smoothstep(0.065, -0.005, d - 0.006) * 0.085;
-    bg = mix(bg, vec3(0.65, 0.42, 0.44), shadow);
+    // Soft ambient rose-maroon cast shadow on white around liquid edges (premultiplied alpha)
+    float shadowA = smoothstep(0.065, -0.005, d - 0.006) * 0.12;
+    vec3 shadowCol = vec3(0.45, 0.08, 0.10);
 
     // Glossy HAU Maroon & Crimson liquid shading
     vec3 lightDir = normalize(vec3(-0.42, 0.62, 0.66));
@@ -168,8 +165,11 @@ const FRAGMENT_SHADER = `
     blobColor += vec3(0.98, 0.45, 0.48) * fresnel * 0.22;
     blobColor += vec3(1.0, 0.90, 0.90) * spec * 0.26;
 
-    vec3 finalColor = mix(bg, clamp(blobColor, 0.0, 1.0), alpha);
-    gl_FragColor = vec4(finalColor, 1.0);
+    vec3 premulShadow = shadowCol * shadowA;
+    vec3 premulBlob = clamp(blobColor, 0.0, 1.0) * alpha;
+    vec3 outRgb = premulBlob + premulShadow * (1.0 - alpha);
+    float outAlpha = alpha + shadowA * (1.0 - alpha);
+    gl_FragColor = vec4(outRgb, outAlpha);
   }
 `;
 
@@ -187,7 +187,7 @@ export function LoginFluidCanvas() {
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({
-        alpha: false,
+        alpha: true,
         antialias: true,
         powerPreference: "high-performance",
       });
@@ -199,7 +199,7 @@ export function LoginFluidCanvas() {
     container.dataset.fallback = "false";
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     renderer.setPixelRatio(dpr);
-    renderer.setClearColor(0xfafafb, 1);
+    renderer.setClearColor(0x000000, 0);
 
     const canvas = renderer.domElement;
     canvas.style.width = "100%";
@@ -226,6 +226,7 @@ export function LoginFluidCanvas() {
       vertexShader: VERTEX_SHADER,
       fragmentShader: FRAGMENT_SHADER,
       uniforms,
+      transparent: true,
       depthTest: false,
       depthWrite: false,
     });
@@ -301,7 +302,7 @@ export function LoginFluidCanvas() {
     <div
       ref={containerRef}
       aria-hidden="true"
-      className="pointer-events-none fixed inset-0 z-0 data-[fallback=true]:bg-[#FAFAFB]"
+      className="pointer-events-none fixed inset-0 z-0 data-[fallback=true]:bg-transparent"
     />
   );
 }
