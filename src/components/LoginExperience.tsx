@@ -2,7 +2,7 @@
 
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
   ArrowLeft,
   ArrowRight,
@@ -10,6 +10,7 @@ import {
   Mail,
   RotateCw,
 } from "lucide-react";
+import { LoginFluidCanvas } from "@/components/LoginFluidCanvas";
 import {
   cn,
   getStoredProfile,
@@ -261,42 +262,40 @@ export function LoginExperience() {
   }
 
   const combinedOtp = otpDigits.join("");
+  const prefersReducedMotion = useReducedMotion();
 
   return (
-    <div className="relative flex min-h-dvh flex-col bg-[#F7F6F3] editorial-grid-bg text-[#0F0F13]">
-      {/* Subtle Top Bar */}
-      <header className="mx-auto flex w-full max-w-5xl items-center justify-between px-4 py-5 sm:px-8">
-        <div className="flex items-center gap-2.5">
-          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#7B1113] text-xs font-bold tracking-tight text-white shadow-xs">
-            H
+    <div className="relative flex min-h-dvh flex-col overflow-hidden bg-[#FAFAFB] text-[#0F0F13]">
+      <LoginFluidCanvas />
+
+      {/* Clean Top Bar (No H Badge) */}
+      <header className="relative z-10 mx-auto flex w-full max-w-5xl items-center justify-between px-4 py-5 sm:px-8">
+        <div>
+          <span className="block text-xl font-bold tracking-tight text-[#0F0F13]">
+            HAUmeyt
           </span>
-          <div>
-            <span className="block text-sm font-bold tracking-tight text-[#0F0F13]">
-              HAUmeyt
-            </span>
-            <span className="block text-[11px] text-zinc-500">
-              Holy Angel University
-            </span>
-          </div>
+          <span className="block text-xs font-medium text-zinc-600">
+            Holy Angel University
+          </span>
         </div>
       </header>
 
-      {/* Main Editorial Centered Canvas */}
-      <main className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center px-4 pb-12 pt-4 sm:px-6">
+      {/* Main Centered Login Canvas */}
+      <main className="relative z-10 mx-auto flex w-full max-w-md flex-1 flex-col justify-center px-4 pb-12 pt-4 sm:px-6">
         <motion.div
-          initial={{ opacity: 0, y: 12 }}
+          initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
           className="space-y-6"
         >
           {/* Editorial Headline */}
-          <div className="space-y-2 text-center sm:text-left">
-            <h1 className="text-2xl font-semibold tracking-tight text-[#0F0F13] sm:text-3xl">
+          <div className="space-y-2 text-center">
+            <h1 className="text-3xl font-bold tracking-tight text-[#0F0F13] sm:text-4xl">
               Welcome to HAUmeyt.
             </h1>
-            <p className="text-sm leading-relaxed text-zinc-600">
+            <p className="text-sm leading-relaxed text-zinc-700">
               Use your{" "}
-              <span className="font-medium text-zinc-900">
+              <span className="font-semibold text-zinc-950">
                 @student.hau.edu.ph
               </span>{" "}
               email to get a verification code in Outlook.
@@ -304,7 +303,7 @@ export function LoginExperience() {
           </div>
 
           {/* Auth Card */}
-          <div className="overflow-hidden rounded-3xl border border-zinc-200/90 bg-white p-5 shadow-sm sm:p-7">
+          <div className="overflow-hidden rounded-3xl border border-zinc-200/90 bg-white/94 p-5 text-[#0F0F13] shadow-xl shadow-zinc-950/8 backdrop-blur-md sm:p-7">
             <AnimatePresence mode="wait">
               {!otpChallenge ? (
                 <motion.form
@@ -326,7 +325,8 @@ export function LoginExperience() {
                     </label>
                     <div className="relative">
                       <Mail
-                        className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400"
+                        aria-hidden="true"
+                        className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500"
                         strokeWidth={1.5}
                       />
                       <input
@@ -345,10 +345,10 @@ export function LoginExperience() {
                         }}
                         placeholder="hauemail@student.hau.edu.ph"
                         className={cn(
-                          "min-h-[48px] w-full rounded-2xl border bg-[#FAFAFB] py-3 pr-4 pl-10 text-base text-[#0F0F13] outline-none transition placeholder:text-zinc-400 sm:text-sm",
+                          "min-h-[48px] w-full rounded-2xl border bg-[#FAFAFB] py-3 pr-4 pl-10 text-base text-[#0F0F13] outline-none transition placeholder:text-zinc-500 sm:text-sm",
                           emailError
-                            ? "border-red-400 focus:border-red-500 focus:ring-2 focus:ring-red-500/15"
-                            : "border-zinc-200 focus:border-zinc-950 focus:bg-white focus:ring-2 focus:ring-zinc-950/5"
+                            ? "border-red-500 focus:border-red-600 focus:ring-2 focus:ring-red-500/15"
+                            : "border-zinc-300 focus:border-zinc-950 focus:bg-white focus:ring-2 focus:ring-zinc-950/10"
                         )}
                       />
                     </div>
@@ -382,7 +382,7 @@ export function LoginExperience() {
                     disabled={isSendingOtp}
                     aria-busy={isSendingOtp}
                     whileTap={{ scale: 0.985 }}
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-[#0F0F13] px-5 py-3.5 text-sm font-medium text-white transition hover:bg-zinc-800 disabled:opacity-60"
+                    className="inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-[#7B1113] px-5 py-3.5 text-sm font-semibold text-white transition hover:bg-[#5E0C0E] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] disabled:cursor-not-allowed disabled:opacity-60"
                   >
                     <span>
                       {isSendingOtp
@@ -410,13 +410,13 @@ export function LoginExperience() {
                         setOtpChallenge(null);
                         setAuthError(null);
                       }}
-                      className="inline-flex min-h-[44px] items-center gap-1.5 px-1 text-xs font-medium text-zinc-500 transition hover:text-[#0F0F13]"
+                      className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-lg px-1.5 text-xs font-semibold text-zinc-700 transition hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
                     >
                       <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.5} />
                       <span>Back</span>
                     </button>
 
-                    <div className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-500">
+                    <div className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-700">
                       <Mail className="h-4 w-4" strokeWidth={1.5} />
                       <span>Outlook Code</span>
                     </div>
@@ -427,9 +427,9 @@ export function LoginExperience() {
                     <h2 className="text-lg font-semibold tracking-tight text-[#0F0F13]">
                       Check your Outlook inbox
                     </h2>
-                    <p className="text-xs leading-relaxed text-zinc-500">
+                    <p className="text-xs leading-relaxed text-zinc-700">
                       Enter the code sent to{" "}
-                      <span className="break-all font-medium text-zinc-800">
+                      <span className="break-all font-semibold text-zinc-950">
                         {otpChallenge.email}
                       </span>
                     </p>
@@ -461,12 +461,12 @@ export function LoginExperience() {
                           }
                           onKeyDown={(e) => handleDigitKeyDown(index, e)}
                           onPaste={handleDigitPaste}
-                          className="h-12 w-full rounded-xl border border-zinc-200/90 bg-[#FAFAFB] text-center font-mono text-xl font-semibold text-[#0F0F13] outline-none transition focus:border-[#0F0F13] focus:bg-white focus:ring-2 focus:ring-zinc-950/5 sm:h-14 sm:rounded-2xl sm:text-2xl"
+                          className="h-12 w-full rounded-xl border border-zinc-300 bg-[#FAFAFB] text-center text-xl font-bold tabular-nums text-[#0F0F13] outline-none transition focus:border-[#7B1113] focus:bg-white focus:ring-2 focus:ring-[#7B1113]/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] sm:h-14 sm:rounded-2xl sm:text-2xl"
                         />
                       ))}
                     </div>
 
-                    <p className="text-center text-[11px] leading-relaxed text-zinc-500">
+                    <p className="text-center text-xs leading-relaxed text-zinc-700">
                       {otpChallenge.delivery === "email"
                         ? "Check your HAU Outlook inbox (and Junk folder) for your code."
                         : "Dev mode: add BREVO_API_KEY in .env.local to email Outlook directly. Copy the code from your Next.js server terminal for now."}
@@ -487,7 +487,7 @@ export function LoginExperience() {
                         disabled={isVerifyingOtp || combinedOtp.length < 6}
                         aria-busy={isVerifyingOtp}
                         whileTap={{ scale: 0.985 }}
-                        className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-[#0F0F13] px-5 py-3.5 text-sm font-medium text-white transition hover:bg-zinc-800 disabled:opacity-50"
+                        className="inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-[#7B1113] px-5 py-3.5 text-sm font-semibold text-white transition hover:bg-[#5E0C0E] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         <KeyRound className="h-4 w-4" strokeWidth={1.5} />
                         <span>
@@ -503,7 +503,7 @@ export function LoginExperience() {
                           disabled={isSendingOtp || isVerifyingOtp}
                           aria-busy={isSendingOtp}
                           onClick={handleResendOtp}
-                          className="inline-flex min-h-[44px] items-center gap-1.5 px-2 text-xs font-medium text-zinc-500 transition hover:text-[#0F0F13] disabled:opacity-50"
+                          className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-lg px-2 text-xs font-semibold text-zinc-700 transition hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] disabled:opacity-50"
                         >
                           <RotateCw
                             className={cn(
@@ -526,7 +526,7 @@ export function LoginExperience() {
             </AnimatePresence>
           </div>
 
-          <p className="text-center text-[11px] text-zinc-500">
+          <p className="text-center text-xs font-medium text-zinc-700">
             For verified Holy Angel University students only
           </p>
         </motion.div>
