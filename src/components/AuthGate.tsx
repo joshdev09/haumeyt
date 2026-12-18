@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, type ReactNode } from "react";
+import Image from "next/image";
 import { usePathname, useRouter } from "next/navigation";
 import { Navbar } from "@/components/Navbar";
 import {
@@ -120,11 +121,21 @@ export function AuthGate({ children }: AuthGateProps) {
 
     return (
       <div className="flex min-h-dvh flex-1 flex-col items-center justify-center bg-[#F7F6F3] editorial-grid-bg px-4 text-[#0F0F13]">
-        <div className="flex flex-col items-center gap-3">
-          <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#7B1113] text-sm font-bold tracking-tight text-white shadow-sm">
-            H
-          </span>
-          <p className="text-xs font-medium text-zinc-500">
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex flex-col items-center gap-4"
+        >
+          <Image
+            src="/logo/holyangel_logo.svg"
+            alt="Holy Angel University"
+            width={144}
+            height={144}
+            priority
+            unoptimized
+            className="h-32 w-32 object-contain sm:h-36 sm:w-36"
+          />
+          <p className="text-sm font-medium text-zinc-600">
             Checking your HAUmeyt session...
           </p>
         </div>
@@ -135,11 +146,21 @@ export function AuthGate({ children }: AuthGateProps) {
   if (gateState !== "app-ready") {
     return (
       <div className="flex min-h-dvh flex-1 flex-col items-center justify-center bg-[#F7F6F3] editorial-grid-bg px-4 text-[#0F0F13]">
-        <div className="flex flex-col items-center gap-3">
-          <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#7B1113] text-sm font-bold tracking-tight text-white shadow-sm">
-            H
-          </span>
-          <p className="text-xs font-medium text-zinc-500">
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex flex-col items-center gap-4"
+        >
+          <Image
+            src="/logo/holyangel_logo.svg"
+            alt="Holy Angel University"
+            width={144}
+            height={144}
+            priority
+            unoptimized
+            className="h-32 w-32 object-contain sm:h-36 sm:w-36"
+          />
+          <p className="text-sm font-medium text-zinc-600">
             Verifying HAU student session...
           </p>
         </div>
