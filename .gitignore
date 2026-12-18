@@ -10,6 +10,11 @@
 !.yarn/releases
 !.yarn/versions
 
+# agentic instructions
+folder_structure.md
+HAUmeyt_style_guide.md
+HAUmeyt.md
+
 # testing
 /coverage
 
