@@ -1,0 +1,1593 @@
+"use client";
+
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import Image from "next/image";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import {
+  ArrowLeft,
+  Camera,
+  Check,
+  EyeOff,
+  Heart,
+  IdCard,
+  LogOut,
+  MapPin,
+  MessageCircle,
+  Pencil,
+  Plus,
+  Repeat2,
+  Share2,
+  ShieldCheck,
+  UserPlus,
+  Users,
+  X,
+} from "lucide-react";
+import { AvatarGallery } from "@/components/AvatarGallery";
+import { SharePostModal } from "@/components/SharePostModal";
+import { HAU_COLLEGES, HAU_COURSES, INTEREST_OPTIONS } from "@/lib/constants";
+import { DEMO_USER_PROFILE } from "@/lib/db";
+import {
+  clearStoredSession,
+  cn,
+  extractPostHashtags,
+  getStoredProfile,
+  playAsmrSfx,
+  saveStoredProfile,
+  subscribeStoredProfile,
+} from "@/lib/utils";
+import type {
+  FeedPost,
+  HauCollege,
+  ProfileActivityPayload,
+  ProfileConnectionSummary,
+  ProfilePhotoItem,
+  UserProfile,
+} from "@/types";
+
+type ProfileTab = "posts" | "photos" | "reposts" | "replies";
+type ConnectionsTab = "followers" | "following" | "discover";
+
+export function ProfileExperience() {
+  const router = useRouter();
+  const prefersReducedMotion = useReducedMotion();
+
+  const storedProfile = useSyncExternalStore(
+    subscribeStoredProfile,
+    getStoredProfile,
+    () => null
+  );
+
+  const [activity, setActivity] = useState<ProfileActivityPayload | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [liveAnnouncement, setLiveAnnouncement] = useState("");
+
+  const [activeTab, setActiveTab] = useState<ProfileTab>("posts");
+  const [shareModalPost, setShareModalPost] = useState<FeedPost | null>(null);
+  const [lightboxPhoto, setLightboxPhoto] = useState<ProfilePhotoItem | null>(
+    null
+  );
+
+  // Connections (Followers / Following / Discover) Modal state
+  const [connectionsModalTab, setConnectionsModalTab] =
+    useState<ConnectionsTab | null>(null);
+  const [pendingFollowEmail, setPendingFollowEmail] = useState<string | null>(
+    null
+  );
+
+  // Edit Profile Modal state
+  const [editOpen, setEditOpen] = useState(false);
+  const [draftFirstName, setDraftFirstName] = useState("");
+  const [draftLastName, setDraftLastName] = useState("");
+  const [draftAge, setDraftAge] = useState("20");
+  const [draftCourse, setDraftCourse] = useState(HAU_COURSES[0].label);
+  const [draftCollege, setDraftCollege] = useState<HauCollege>(
+    HAU_COURSES[0].college
+  );
+  const [draftBio, setDraftBio] = useState("");
+  const [draftAvatar, setDraftAvatar] = useState("/images/accountant.svg");
+  const [draftInterests, setDraftInterests] = useState<string[]>([]);
+  const [customInterestInput, setCustomInterestInput] = useState("");
+  const [editError, setEditError] = useState<string | null>(null);
+  const [savingProfile, setSavingProfile] = useState(false);
+
+  const loadActivity = useCallback(async () => {
+    try {
+      const res = await fetch("/api/profile/activity", { cache: "no-store" });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        activity?: ProfileActivityPayload;
+        error?: string;
+      };
+      if (res.ok && data.ok && data.activity) {
+        setActivity(data.activity);
+        saveStoredProfile(data.activity.profile);
+        setLoadError(null);
+      } else {
+        setLoadError(data.error ?? "Unable to load profile activity.");
+      }
+    } catch {
+      setLoadError("Network error while loading profile.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function hydrateActivity() {
+      try {
+        const res = await fetch("/api/profile/activity", { cache: "no-store" });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          activity?: ProfileActivityPayload;
+          error?: string;
+        };
+        if (cancelled) return;
+        if (res.ok && data.ok && data.activity) {
+          setActivity(data.activity);
+          saveStoredProfile(data.activity.profile);
+          setLoadError(null);
+        } else {
+          setLoadError(data.error ?? "Unable to load profile activity.");
+        }
+      } catch {
+        if (!cancelled) {
+          setLoadError("Network error while loading profile.");
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      }
+    }
+
+    void hydrateActivity();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Close open modals on Escape
+  useEffect(() => {
+    if (!editOpen && !connectionsModalTab && !lightboxPhoto) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (lightboxPhoto) {
+        setLightboxPhoto(null);
+      } else if (connectionsModalTab) {
+        setConnectionsModalTab(null);
+      } else if (editOpen) {
+        setEditOpen(false);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [connectionsModalTab, editOpen, lightboxPhoto]);
+
+  const profile: UserProfile =
+    activity?.profile ?? storedProfile ?? DEMO_USER_PROFILE;
+
+  const collegeMeta = useMemo(
+    () =>
+      HAU_COLLEGES.find((c) => c.code === profile.college) ?? HAU_COLLEGES[1],
+    [profile.college]
+  );
+
+  const stats = activity?.stats ?? {
+    postsCount: 0,
+    followersCount: 0,
+    followingCount: 0,
+  };
+
+  const posts = activity?.posts ?? [];
+  const photos = activity?.photos ?? [];
+  const reposts = activity?.reposts ?? [];
+  const replies = activity?.replies ?? [];
+
+  const openEditModal = () => {
+    playAsmrSfx("click");
+    setDraftFirstName(profile.firstName);
+    setDraftLastName(profile.lastName);
+    setDraftAge(String(profile.age || 20));
+    setDraftCourse(profile.course || HAU_COURSES[0].label);
+    setDraftCollege(profile.college || HAU_COURSES[0].college);
+    setDraftBio(profile.bio ?? "");
+    setDraftAvatar(profile.avatarUrl || "/images/accountant.svg");
+    setDraftInterests(profile.interests ?? []);
+    setCustomInterestInput("");
+    setEditError(null);
+    setEditOpen(true);
+  };
+
+  const toggleDraftInterest = (label: string) => {
+    playAsmrSfx("tap");
+    setDraftInterests((prev) =>
+      prev.includes(label)
+        ? prev.filter((item) => item !== label)
+        : prev.length < 15
+          ? [...prev, label]
+          : prev
+    );
+  };
+
+  const handleAddCustomInterest = () => {
+    const cleaned = customInterestInput.trim().replace(/\s+/g, " ");
+    if (!cleaned) return;
+    playAsmrSfx("select");
+    if (
+      !draftInterests.some(
+        (item) => item.toLowerCase() === cleaned.toLowerCase()
+      )
+    ) {
+      setDraftInterests((prev) => [...prev.slice(0, 14), cleaned]);
+    }
+    setCustomInterestInput("");
+  };
+
+  const handleSaveProfile = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const firstName = draftFirstName.trim();
+    const lastName = draftLastName.trim();
+    const ageNum = Number(draftAge);
+
+    if (!firstName || !lastName) {
+      setEditError("First name and last name are required.");
+      return;
+    }
+    if (!Number.isInteger(ageNum) || ageNum < 15 || ageNum > 99) {
+      setEditError("Please enter a valid age between 15 and 99.");
+      return;
+    }
+
+    setEditError(null);
+    setSavingProfile(true);
+    playAsmrSfx("click");
+
+    try {
+      const res = await fetch("/api/profile", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          firstName,
+          lastName,
+          age: ageNum,
+          course: draftCourse,
+          college: draftCollege,
+          avatarUrl: draftAvatar,
+          bio: draftBio.trim(),
+          interests:
+            draftInterests.length > 0 ? draftInterests : ["Campus Life"],
+          connectedMusicProviders: profile.connectedMusicProviders,
+          topTracks: profile.topTracks,
+          rfidTagId: profile.rfidTagId,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        profile?: UserProfile;
+        error?: string;
+      };
+
+      if (!res.ok || !data.ok || !data.profile) {
+        setEditError(data.error ?? "Unable to save profile updates.");
+        setSavingProfile(false);
+        return;
+      }
+
+      saveStoredProfile(data.profile);
+      setActivity((prev) =>
+        prev ? { ...prev, profile: data.profile as UserProfile } : prev
+      );
+      setEditOpen(false);
+      setLiveAnnouncement("Profile updated.");
+      playAsmrSfx("select");
+      void loadActivity();
+    } catch {
+      setEditError("Network error while saving profile.");
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const handleToggleFollow = async (target: ProfileConnectionSummary) => {
+    if (pendingFollowEmail) return;
+    setPendingFollowEmail(target.email);
+    playAsmrSfx("tap");
+
+    try {
+      const res = await fetch("/api/profile/follow", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ targetEmail: target.email }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        following?: boolean;
+        followersCount?: number;
+        followingCount?: number;
+        error?: string;
+      };
+      if (res.ok && data.ok) {
+        setLiveAnnouncement(
+          data.following
+            ? `Followed ${target.firstName} ${target.lastName}.`
+            : `Unfollowed ${target.firstName} ${target.lastName}.`
+        );
+        await loadActivity();
+      } else {
+        setLiveAnnouncement(data.error ?? "Unable to update follow status.");
+      }
+    } catch {
+      setLiveAnnouncement("Network error while updating follow status.");
+    } finally {
+      setPendingFollowEmail(null);
+    }
+  };
+
+  const handleToggleRepost = async (postId: string) => {
+    playAsmrSfx("tap");
+    try {
+      const res = await fetch(`/api/posts/${postId}/repost`, {
+        method: "POST",
+      });
+      if (res.ok) {
+        setLiveAnnouncement("Updated repost.");
+        await loadActivity();
+      }
+    } catch {
+      setLiveAnnouncement("Unable to update repost.");
+    }
+  };
+
+  const availableInterests = useMemo(() => {
+    const base = INTEREST_OPTIONS.map((item) => item.label);
+    const customOnly = draftInterests.filter(
+      (label) => !base.some((b) => b.toLowerCase() === label.toLowerCase())
+    );
+    return [...base, ...customOnly];
+  }, [draftInterests]);
+
+  const connectionsList = useMemo(() => {
+    if (!activity || !connectionsModalTab) return [];
+    if (connectionsModalTab === "followers") return activity.followers;
+    if (connectionsModalTab === "following") return activity.following;
+    return activity.suggestedStudents;
+  }, [activity, connectionsModalTab]);
+
+  return (
+    <div className="mx-auto w-full max-w-2xl px-3.5 py-4 sm:px-5 sm:py-6">
+      <div className="sr-only" aria-live="polite">
+        {liveAnnouncement}
+      </div>
+
+      {/* Minimal Top Bar */}
+      <div className="mb-4 flex items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <Link
+            href="/"
+            onClick={() => playAsmrSfx("tap")}
+            aria-label="Back to Feed"
+            className="inline-flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-full border border-zinc-200 bg-white text-zinc-800 transition hover:border-zinc-400 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+          >
+            <ArrowLeft aria-hidden="true" className="h-4 w-4" strokeWidth={1.5} />
+          </Link>
+          <div className="min-w-0">
+            <h1 className="truncate text-base font-bold tracking-tight text-zinc-950 sm:text-lg">
+              {profile.handle}
+            </h1>
+            <p className="truncate text-xs font-medium text-zinc-600">
+              {collegeMeta.code} · Holy Angel University
+            </p>
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              playAsmrSfx("tap");
+              setConnectionsModalTab("discover");
+            }}
+            className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-2 rounded-full border border-zinc-300 bg-white px-3.5 py-2 text-xs font-semibold text-zinc-900 transition hover:border-zinc-500 hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] sm:px-4"
+          >
+            <UserPlus aria-hidden="true" className="h-4 w-4 text-[#7B1113]" strokeWidth={1.5} />
+            <span>Find Angelites</span>
+          </button>
+
+          <button
+            type="button"
+            aria-label="Sign Out"
+            title="Sign Out"
+            onClick={async () => {
+              playAsmrSfx("click");
+              try {
+                await fetch("/api/auth/session", { method: "DELETE" });
+              } catch {
+                // Clear local session regardless of network errors.
+              }
+              clearStoredSession();
+              router.replace("/login");
+            }}
+            className="inline-flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-zinc-300 bg-white px-2.5 text-xs font-semibold text-zinc-800 transition hover:border-rose-300 hover:bg-rose-50 hover:text-[#7B1113] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] sm:px-3.5"
+          >
+            <LogOut aria-hidden="true" className="h-4 w-4" strokeWidth={1.5} />
+            <span className="hidden sm:inline">Sign Out</span>
+          </button>
+        </div>
+      </div>
+
+      {/* A. Unified HAU Student Card with Integrated Stats */}
+      <section
+        aria-label="Your HAU Student Profile Card"
+        className="relative overflow-hidden rounded-3xl border border-zinc-800 bg-[#121216] p-5 text-white shadow-lg sm:p-6"
+      >
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_top_right,rgba(123,17,19,0.48),transparent_60%)]"
+        />
+
+        <div className="relative space-y-4">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-3.5 sm:gap-4">
+              <Image
+                src={profile.avatarUrl}
+                alt={`${profile.firstName} ${profile.lastName} avatar`}
+                width={80}
+                height={80}
+                unoptimized
+                className="h-16 w-16 shrink-0 rounded-full bg-zinc-900 object-cover ring-2 ring-white/15 sm:h-20 sm:w-20"
+              />
+
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex items-center gap-1.5">
+                  <h2 className="truncate text-lg font-bold tracking-tight text-white sm:text-xl">
+                    {profile.firstName} {profile.lastName}
+                  </h2>
+                  <ShieldCheck
+                    aria-label="Verified HAU Student"
+                    className="h-4 w-4 shrink-0 text-emerald-400"
+                    strokeWidth={1.5}
+                  />
+                </div>
+
+                <p className="truncate text-sm text-zinc-300">
+                  {profile.handle} · {collegeMeta.code}
+                </p>
+                <p className="truncate text-xs font-medium text-zinc-200 sm:text-sm">
+                  {profile.course} · Age {profile.age}
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={openEditModal}
+              className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-white/25 bg-white/10 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-white/20 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white sm:px-4"
+            >
+              <Pencil aria-hidden="true" className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span>Edit Profile</span>
+            </button>
+          </div>
+
+          {profile.bio && (
+            <p className="text-sm leading-relaxed text-zinc-200">
+              {profile.bio}
+            </p>
+          )}
+
+          {profile.interests.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {profile.interests.map((interest) => (
+                <span
+                  key={interest}
+                  className="rounded-full border border-white/15 bg-white/10 px-2.5 py-1 text-xs font-medium text-zinc-100"
+                >
+                  {interest}
+                </span>
+              ))}
+            </div>
+          )}
+
+          {/* Integrated Inline Stats Row */}
+          <div
+            aria-label="Profile statistics"
+            className="flex flex-wrap items-center gap-x-6 gap-y-1 pt-1"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                playAsmrSfx("tap");
+                setActiveTab("posts");
+              }}
+              className="inline-flex min-h-[44px] cursor-pointer items-baseline gap-1.5 rounded-lg px-1 transition hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+            >
+              <span className="text-base font-bold tabular-nums text-white">
+                {stats.postsCount}
+              </span>
+              <span className="text-xs font-medium text-zinc-300">
+                {stats.postsCount === 1 ? "post" : "posts"}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                playAsmrSfx("tap");
+                setConnectionsModalTab("followers");
+              }}
+              className="inline-flex min-h-[44px] cursor-pointer items-baseline gap-1.5 rounded-lg px-1 transition hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+            >
+              <span className="text-base font-bold tabular-nums text-white">
+                {stats.followersCount}
+              </span>
+              <span className="text-xs font-medium text-zinc-300">
+                {stats.followersCount === 1 ? "follower" : "followers"}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                playAsmrSfx("tap");
+                setConnectionsModalTab("following");
+              }}
+              className="inline-flex min-h-[44px] cursor-pointer items-baseline gap-1.5 rounded-lg px-1 transition hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+            >
+              <span className="text-base font-bold tabular-nums text-white">
+                {stats.followingCount}
+              </span>
+              <span className="text-xs font-medium text-zinc-300">following</span>
+            </button>
+          </div>
+
+          <div className="flex flex-col gap-1.5 border-t border-white/10 pt-3 text-xs text-zinc-300 sm:flex-row sm:items-center sm:justify-between">
+            <span className="inline-flex min-w-0 items-center gap-1.5 break-all sm:truncate">
+              <ShieldCheck
+                aria-hidden="true"
+                className="h-3.5 w-3.5 shrink-0 text-emerald-400"
+                strokeWidth={1.5}
+              />
+              <span>{profile.email}</span>
+            </span>
+            <span className="inline-flex shrink-0 items-center gap-1.5 font-medium tabular-nums text-zinc-200">
+              <IdCard aria-hidden="true" className="h-3.5 w-3.5 text-zinc-300" strokeWidth={1.5} />
+              <span>{profile.rfidTagId ?? "HAU-2026-0418"}</span>
+            </span>
+          </div>
+        </div>
+      </section>
+
+      {/* B. Sleek Underline Activity Tabs */}
+      <section aria-label="Profile activity" className="mt-6">
+        <div
+          role="tablist"
+          aria-label="Profile activity sections"
+          className="grid grid-cols-4 border-b border-zinc-200"
+        >
+          {(
+            [
+              { id: "posts", label: "Posts", count: posts.length },
+              { id: "photos", label: "Photos", count: photos.length },
+              { id: "reposts", label: "Reposts", count: reposts.length },
+              { id: "replies", label: "Replies", count: replies.length },
+            ] as const
+          ).map((tab) => {
+            const selected = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                id={`profile-tab-${tab.id}`}
+                aria-selected={selected}
+                aria-controls={`profile-panel-${tab.id}`}
+                onClick={() => {
+                  playAsmrSfx("tap");
+                  setActiveTab(tab.id);
+                }}
+                className={cn(
+                  "relative flex min-h-[46px] cursor-pointer items-center justify-center gap-1.5 px-2 py-2.5 text-sm transition focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#7B1113]",
+                  selected
+                    ? "font-semibold text-zinc-950"
+                    : "font-medium text-zinc-600 hover:text-zinc-950"
+                )}
+              >
+                <span>{tab.label}</span>
+                {tab.count > 0 && (
+                  <span className="text-xs font-medium tabular-nums text-zinc-600">
+                    {tab.count}
+                  </span>
+                )}
+                {selected && (
+                  <motion.span
+                    layoutId="profile-tab-underline"
+                    transition={
+                      prefersReducedMotion
+                        ? { duration: 0 }
+                        : { type: "spring", stiffness: 420, damping: 32 }
+                    }
+                    className="absolute inset-x-3 bottom-0 h-0.5 rounded-full bg-[#7B1113]"
+                  />
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {loadError && (
+          <div
+            role="alert"
+            className="mt-4 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-900"
+          >
+            {loadError}
+          </div>
+        )}
+
+        {/* Tab Panels */}
+        <div>
+          {loading ? (
+            <div className="divide-y divide-zinc-200/80">
+              {[0, 1, 2].map((skeleton) => (
+                <div key={skeleton} className="py-5">
+                  <div className="h-16 animate-pulse rounded-2xl bg-zinc-200/60" />
+                </div>
+              ))}
+            </div>
+          ) : (
+            <>
+              {/* 1. Posts Timeline */}
+              {activeTab === "posts" && (
+                <div
+                  role="tabpanel"
+                  id="profile-panel-posts"
+                  aria-labelledby="profile-tab-posts"
+                  className="divide-y divide-zinc-200/80"
+                >
+                  {posts.length === 0 ? (
+                    <div className="py-14 text-center">
+                      <p className="text-sm font-semibold text-zinc-900">
+                        No posts yet
+                      </p>
+                      <p className="mt-1 text-xs text-zinc-600">
+                        Share your first update from the HAUmeyt feed.
+                      </p>
+                      <Link
+                        href="/"
+                        className="mt-4 inline-flex min-h-[44px] cursor-pointer items-center justify-center rounded-full bg-[#7B1113] px-5 py-2 text-xs font-semibold text-white transition hover:bg-[#610d0f] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                      >
+                        Go to Feed
+                      </Link>
+                    </div>
+                  ) : (
+                    posts.map((post) => {
+                      const tags = extractPostHashtags(post);
+                      return (
+                        <article key={post.id} className="py-4">
+                          <div className="flex items-start gap-3">
+                            {post.isAnonymous ? (
+                              <span
+                                aria-hidden="true"
+                                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-zinc-950 text-white"
+                              >
+                                <EyeOff className="h-4 w-4" strokeWidth={1.5} />
+                              </span>
+                            ) : (
+                              <Image
+                                src={profile.avatarUrl}
+                                alt={profile.firstName}
+                                width={40}
+                                height={40}
+                                unoptimized
+                                className="h-10 w-10 shrink-0 rounded-full object-cover ring-1 ring-zinc-200"
+                              />
+                            )}
+
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                                <p className="text-sm font-semibold text-zinc-950">
+                                  {post.isAnonymous
+                                    ? "Anonymous Angelite"
+                                    : `${profile.firstName} ${profile.lastName}`}
+                                </p>
+                                <p className="text-xs text-zinc-600">
+                                  {post.createdAt}
+                                  {post.campusSpot
+                                    ? ` · ${post.campusSpot}`
+                                    : ""}
+                                </p>
+                              </div>
+
+                              <p className="mt-1.5 whitespace-pre-wrap text-[15px] leading-relaxed text-zinc-900">
+                                {post.content}
+                              </p>
+
+                              {post.imageGradient && (
+                                <div
+                                  className={cn(
+                                    "relative mt-3 overflow-hidden rounded-2xl bg-gradient-to-br p-4 text-white",
+                                    post.imageGradient
+                                  )}
+                                >
+                                  <div className="pointer-events-none absolute inset-0 bg-black/30" />
+                                  <div className="relative flex items-center justify-between text-xs font-semibold">
+                                    <span>
+                                      {post.imageLabel ?? "Campus Snap"}
+                                    </span>
+                                    {post.campusSpot && (
+                                      <span className="inline-flex items-center gap-1">
+                                        <MapPin
+                                          aria-hidden="true"
+                                          className="h-3.5 w-3.5"
+                                          strokeWidth={1.5}
+                                        />
+                                        {post.campusSpot}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              )}
+
+                              {tags.length > 0 && (
+                                <div className="mt-2 flex flex-wrap gap-2 text-xs font-medium text-zinc-600">
+                                  {tags.map((tag) => (
+                                    <span key={`${post.id}-tag-${tag}`}>
+                                      #{tag}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+
+                              <div className="mt-3 flex items-center justify-between">
+                                <div className="flex items-center gap-4 text-xs font-medium text-zinc-600">
+                                  <span className="inline-flex items-center gap-1 tabular-nums">
+                                    <Heart
+                                      aria-hidden="true"
+                                      className="h-3.5 w-3.5 text-rose-600"
+                                      strokeWidth={1.5}
+                                    />
+                                    {post.likes}
+                                  </span>
+                                  <span className="inline-flex items-center gap-1 tabular-nums">
+                                    <MessageCircle
+                                      aria-hidden="true"
+                                      className="h-3.5 w-3.5"
+                                      strokeWidth={1.5}
+                                    />
+                                    {post.replies.length}
+                                  </span>
+                                  <span className="inline-flex items-center gap-1 tabular-nums">
+                                    <Repeat2
+                                      aria-hidden="true"
+                                      className="h-3.5 w-3.5 text-emerald-700"
+                                      strokeWidth={1.5}
+                                    />
+                                    {post.reposts}
+                                  </span>
+                                </div>
+
+                                <div className="flex items-center gap-1">
+                                  <Link
+                                    href={`/#post-${post.id}`}
+                                    className="inline-flex min-h-[40px] cursor-pointer items-center rounded-full px-3 text-xs font-semibold text-zinc-700 transition hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                                  >
+                                    View in feed
+                                  </Link>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      playAsmrSfx("click");
+                                      setShareModalPost(post);
+                                    }}
+                                    className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-semibold text-zinc-800 transition hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                                  >
+                                    <Share2
+                                      aria-hidden="true"
+                                      className="h-3.5 w-3.5"
+                                      strokeWidth={1.5}
+                                    />
+                                    <span>Share</span>
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        </article>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+
+              {/* 2. Photos Grid */}
+              {activeTab === "photos" && (
+                <div
+                  role="tabpanel"
+                  id="profile-panel-photos"
+                  aria-labelledby="profile-tab-photos"
+                  className="pt-3"
+                >
+                  {photos.length === 0 ? (
+                    <div className="py-14 text-center">
+                      <Camera
+                        aria-hidden="true"
+                        className="mx-auto mb-2 h-6 w-6 text-zinc-600"
+                        strokeWidth={1.5}
+                      />
+                      <p className="text-sm font-semibold text-zinc-900">
+                        No photos or campus snaps yet
+                      </p>
+                      <p className="mt-1 text-xs text-zinc-600">
+                        Upload a photo in Campus Stories or create a Campus Snap post.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-3 gap-1.5 sm:gap-2.5">
+                      {photos.map((photo) => (
+                        <button
+                          key={photo.id}
+                          type="button"
+                          onClick={() => {
+                            playAsmrSfx("click");
+                            setLightboxPhoto(photo);
+                          }}
+                          aria-label={
+                            photo.caption
+                              ? `Open photo: ${photo.caption}`
+                              : "Open campus snap photo"
+                          }
+                          className={cn(
+                            "group relative aspect-square cursor-pointer overflow-hidden rounded-xl bg-gradient-to-br text-left transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] sm:aspect-[4/5]",
+                            photo.gradient ??
+                              "from-[#7B1113] via-rose-800 to-amber-700"
+                          )}
+                        >
+                          {photo.mediaUrl && (
+                            <Image
+                              src={photo.mediaUrl}
+                              alt={photo.caption || "Campus story photo"}
+                              fill
+                              sizes="(max-width: 640px) 33vw, 220px"
+                              unoptimized
+                              className="object-cover transition duration-300 group-hover:scale-105"
+                            />
+                          )}
+                          <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent" />
+                          <div className="absolute inset-x-0 bottom-0 p-2 text-white sm:p-2.5">
+                            {photo.campusSpot && (
+                              <p className="inline-flex max-w-full items-center gap-1 truncate text-[11px] font-medium text-zinc-200">
+                                <MapPin
+                                  aria-hidden="true"
+                                  className="h-3 w-3 shrink-0"
+                                  strokeWidth={1.5}
+                                />
+                                <span className="truncate">
+                                  {photo.campusSpot}
+                                </span>
+                              </p>
+                            )}
+                            {photo.caption && (
+                              <p className="mt-0.5 line-clamp-2 text-xs font-semibold leading-snug text-white">
+                                {photo.caption}
+                              </p>
+                            )}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* 3. Reposts Timeline */}
+              {activeTab === "reposts" && (
+                <div
+                  role="tabpanel"
+                  id="profile-panel-reposts"
+                  aria-labelledby="profile-tab-reposts"
+                  className="divide-y divide-zinc-200/80"
+                >
+                  {reposts.length === 0 ? (
+                    <div className="py-14 text-center">
+                      <Repeat2
+                        aria-hidden="true"
+                        className="mx-auto mb-2 h-6 w-6 text-zinc-600"
+                        strokeWidth={1.5}
+                      />
+                      <p className="text-sm font-semibold text-zinc-900">
+                        No reposts yet
+                      </p>
+                      <p className="mt-1 text-xs text-zinc-600">
+                        Posts you repost from around HAU will show up here.
+                      </p>
+                    </div>
+                  ) : (
+                    reposts.map((post) => (
+                      <article key={`repost-${post.id}`} className="py-4">
+                        <div className="mb-2 flex items-center gap-1.5 pl-12 text-xs font-medium text-zinc-600">
+                          <Repeat2
+                            aria-hidden="true"
+                            className="h-3.5 w-3.5 text-emerald-700"
+                            strokeWidth={1.5}
+                          />
+                          <span>You reposted</span>
+                        </div>
+
+                        <div className="flex items-start gap-3">
+                          {post.isAnonymous ? (
+                            <span
+                              aria-hidden="true"
+                              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-zinc-950 text-white"
+                            >
+                              <EyeOff className="h-4 w-4" strokeWidth={1.5} />
+                            </span>
+                          ) : (
+                            <Image
+                              src={post.authorAvatar}
+                              alt={post.authorName}
+                              width={40}
+                              height={40}
+                              unoptimized
+                              className="h-10 w-10 shrink-0 rounded-full object-cover ring-1 ring-zinc-200"
+                            />
+                          )}
+
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                              <p className="text-sm font-semibold text-zinc-950">
+                                {post.isAnonymous
+                                  ? "Anonymous Angelite"
+                                  : post.authorName}
+                              </p>
+                              <p className="text-xs text-zinc-600">
+                                {post.authorHandle} · {post.createdAt}
+                              </p>
+                            </div>
+
+                            <p className="mt-1.5 whitespace-pre-wrap text-[15px] leading-relaxed text-zinc-900">
+                              {post.content}
+                            </p>
+
+                            <div className="mt-3 flex items-center justify-between">
+                              <button
+                                type="button"
+                                aria-pressed={true}
+                                onClick={() => handleToggleRepost(post.id)}
+                                className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-900 transition hover:bg-emerald-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                              >
+                                <Repeat2
+                                  aria-hidden="true"
+                                  className="h-3.5 w-3.5"
+                                  strokeWidth={1.5}
+                                />
+                                <span>Reposted ({post.reposts})</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  playAsmrSfx("click");
+                                  setShareModalPost(post);
+                                }}
+                                className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold text-zinc-800 transition hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                              >
+                                <Share2
+                                  aria-hidden="true"
+                                  className="h-3.5 w-3.5"
+                                  strokeWidth={1.5}
+                                />
+                                <span>Share</span>
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      </article>
+                    ))
+                  )}
+                </div>
+              )}
+
+              {/* 4. Replies Timeline (Threads-style connector) */}
+              {activeTab === "replies" && (
+                <div
+                  role="tabpanel"
+                  id="profile-panel-replies"
+                  aria-labelledby="profile-tab-replies"
+                  className="divide-y divide-zinc-200/80"
+                >
+                  {replies.length === 0 ? (
+                    <div className="py-14 text-center">
+                      <MessageCircle
+                        aria-hidden="true"
+                        className="mx-auto mb-2 h-6 w-6 text-zinc-600"
+                        strokeWidth={1.5}
+                      />
+                      <p className="text-sm font-semibold text-zinc-900">
+                        No replies yet
+                      </p>
+                      <p className="mt-1 text-xs text-zinc-600">
+                        Join a conversation on the feed and your replies will appear here.
+                      </p>
+                    </div>
+                  ) : (
+                    replies.map((reply) => (
+                      <article key={reply.id} className="py-4">
+                        <div className="flex gap-3">
+                          <div className="flex flex-col items-center pt-1">
+                            <span
+                              aria-hidden="true"
+                              className="h-2.5 w-2.5 rounded-full bg-zinc-300"
+                            />
+                            <span
+                              aria-hidden="true"
+                              className="my-1 w-0.5 flex-1 rounded-full bg-zinc-200"
+                            />
+                            <Image
+                              src={profile.avatarUrl}
+                              alt={profile.firstName}
+                              width={28}
+                              height={28}
+                              unoptimized
+                              className="h-7 w-7 rounded-full object-cover ring-1 ring-zinc-200"
+                            />
+                          </div>
+
+                          <div className="min-w-0 flex-1 space-y-2">
+                            <div>
+                              <p className="text-xs font-semibold text-zinc-700">
+                                Replying to {reply.postAuthorName}
+                                {reply.replyToHandle
+                                  ? ` · ${reply.replyToHandle}`
+                                  : ""}
+                              </p>
+                              <p className="mt-0.5 line-clamp-1 text-xs text-zinc-600">
+                                {reply.postExcerpt}
+                              </p>
+                            </div>
+
+                            <p className="text-[15px] leading-relaxed text-zinc-950">
+                              {reply.text}
+                            </p>
+
+                            <div className="flex items-center justify-between pt-1 text-xs text-zinc-600">
+                              <div className="flex items-center gap-3">
+                                <span>{reply.createdAt}</span>
+                                <span className="inline-flex items-center gap-1 font-medium tabular-nums text-zinc-700">
+                                  <Heart
+                                    aria-hidden="true"
+                                    className="h-3.5 w-3.5 text-rose-600"
+                                    strokeWidth={1.5}
+                                  />
+                                  {reply.likes}
+                                </span>
+                              </div>
+                              <Link
+                                href={`/#post-${reply.postId}`}
+                                className="inline-flex min-h-[40px] cursor-pointer items-center rounded-full px-3 text-xs font-semibold text-[#7B1113] transition hover:bg-[#7B1113]/8 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                              >
+                                View thread
+                              </Link>
+                            </div>
+                          </div>
+                        </div>
+                      </article>
+                    ))
+                  )}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </section>
+
+      {/* D. Edit Profile Modal */}
+      <AnimatePresence>
+        {editOpen && (
+          <motion.div
+            initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setEditOpen(false)}
+            className="fixed inset-0 z-50 flex items-end justify-center bg-zinc-950/55 p-3 backdrop-blur-xs sm:items-center sm:p-4"
+          >
+            <motion.form
+              onSubmit={handleSaveProfile}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="edit-profile-modal-title"
+              initial={
+                prefersReducedMotion
+                  ? { opacity: 1 }
+                  : { opacity: 0, scale: 0.96, y: 14 }
+              }
+              animate={
+                prefersReducedMotion
+                  ? { opacity: 1 }
+                  : { opacity: 1, scale: 1, y: 0 }
+              }
+              exit={
+                prefersReducedMotion
+                  ? { opacity: 0 }
+                  : { opacity: 0, scale: 0.96, y: 10 }
+              }
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+              onClick={(e) => e.stopPropagation()}
+              className="max-h-[90dvh] w-full max-w-xl overflow-y-auto rounded-3xl border border-zinc-200 bg-white shadow-2xl"
+            >
+              <div className="sticky top-0 z-10 flex items-center justify-between border-b border-zinc-100 bg-white/95 px-5 py-4 backdrop-blur-xs">
+                <div>
+                  <h2
+                    id="edit-profile-modal-title"
+                    className="text-base font-bold text-zinc-950"
+                  >
+                    Edit Profile
+                  </h2>
+                  <p className="text-xs text-zinc-700">
+                    Update how your card looks across HAUmeyt.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditOpen(false)}
+                  aria-label="Close edit profile dialog"
+                  className="flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full text-zinc-600 transition hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                >
+                  <X aria-hidden="true" className="h-4 w-4" strokeWidth={1.5} />
+                </button>
+              </div>
+
+              <div className="space-y-5 p-5">
+                <AvatarGallery
+                  selectedAvatar={draftAvatar}
+                  onSelect={setDraftAvatar}
+                />
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <label className="block">
+                    <span className="mb-1 block text-xs font-semibold text-zinc-800">
+                      First Name
+                    </span>
+                    <input
+                      type="text"
+                      value={draftFirstName}
+                      onChange={(e) => setDraftFirstName(e.target.value)}
+                      required
+                      className="min-h-[44px] w-full rounded-xl border border-zinc-300 bg-zinc-50 px-3 py-2 text-base text-zinc-950 outline-none focus:border-zinc-950 focus:bg-white sm:text-sm"
+                    />
+                  </label>
+
+                  <label className="block">
+                    <span className="mb-1 block text-xs font-semibold text-zinc-800">
+                      Last Name
+                    </span>
+                    <input
+                      type="text"
+                      value={draftLastName}
+                      onChange={(e) => setDraftLastName(e.target.value)}
+                      required
+                      className="min-h-[44px] w-full rounded-xl border border-zinc-300 bg-zinc-50 px-3 py-2 text-base text-zinc-950 outline-none focus:border-zinc-950 focus:bg-white sm:text-sm"
+                    />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <label className="block">
+                    <span className="mb-1 block text-xs font-semibold text-zinc-800">
+                      Age
+                    </span>
+                    <input
+                      type="number"
+                      min={15}
+                      max={99}
+                      value={draftAge}
+                      onChange={(e) => setDraftAge(e.target.value)}
+                      required
+                      className="min-h-[44px] w-full rounded-xl border border-zinc-300 bg-zinc-50 px-3 py-2 text-base tabular-nums text-zinc-950 outline-none focus:border-zinc-950 focus:bg-white sm:text-sm"
+                    />
+                  </label>
+
+                  <label className="block sm:col-span-2">
+                    <span className="mb-1 block text-xs font-semibold text-zinc-800">
+                      Program / Course
+                    </span>
+                    <select
+                      value={draftCourse}
+                      onChange={(e) => {
+                        const nextCourse = e.target.value;
+                        setDraftCourse(nextCourse);
+                        const match = HAU_COURSES.find(
+                          (item) => item.label === nextCourse
+                        );
+                        if (match) setDraftCollege(match.college);
+                      }}
+                      className="min-h-[44px] w-full rounded-xl border border-zinc-300 bg-zinc-50 px-3 py-2 text-base text-zinc-950 outline-none focus:border-zinc-950 focus:bg-white sm:text-sm"
+                    >
+                      {HAU_COURSES.map((course) => (
+                        <option key={course.label} value={course.label}>
+                          {course.label} ({course.college})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <label className="block">
+                  <span className="mb-1 flex items-center justify-between text-xs font-semibold text-zinc-800">
+                    <span>Bio</span>
+                    <span className="font-normal tabular-nums text-zinc-600">
+                      {draftBio.length}/160
+                    </span>
+                  </span>
+                  <textarea
+                    rows={3}
+                    maxLength={160}
+                    value={draftBio}
+                    onChange={(e) => setDraftBio(e.target.value)}
+                    placeholder="Share your campus vibe, go-to study spot, or org..."
+                    className="min-h-[44px] w-full resize-none rounded-xl border border-zinc-300 bg-zinc-50 px-3 py-2 text-base text-zinc-950 placeholder:text-zinc-500 outline-none focus:border-zinc-950 focus:bg-white sm:text-sm"
+                  />
+                </label>
+
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-zinc-800">
+                      Interests
+                    </span>
+                    <span className="text-xs tabular-nums text-zinc-600">
+                      {draftInterests.length} selected
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    {availableInterests.map((interest) => {
+                      const selected = draftInterests.includes(interest);
+                      return (
+                        <button
+                          key={interest}
+                          type="button"
+                          aria-pressed={selected}
+                          onClick={() => toggleDraftInterest(interest)}
+                          className={cn(
+                            "inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]",
+                            selected
+                              ? "border-[#7B1113] bg-[#7B1113] text-white"
+                              : "border-zinc-300 bg-white text-zinc-800 hover:border-zinc-500"
+                          )}
+                        >
+                          {selected && (
+                            <Check
+                              aria-hidden="true"
+                              className="h-3.5 w-3.5"
+                              strokeWidth={1.5}
+                            />
+                          )}
+                          <span>{interest}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex items-center gap-2 pt-1">
+                    <input
+                      type="text"
+                      maxLength={28}
+                      value={customInterestInput}
+                      onChange={(e) => setCustomInterestInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          handleAddCustomInterest();
+                        }
+                      }}
+                      placeholder="Add another interest..."
+                      className="min-h-[44px] flex-1 rounded-xl border border-zinc-300 bg-zinc-50 px-3 py-2 text-base text-zinc-950 placeholder:text-zinc-500 outline-none focus:border-zinc-950 focus:bg-white sm:text-sm"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddCustomInterest}
+                      className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1 rounded-xl bg-zinc-950 px-4 py-2 text-xs font-semibold text-white transition hover:bg-zinc-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                    >
+                      <Plus aria-hidden="true" className="h-3.5 w-3.5" strokeWidth={1.5} />
+                      <span>Add</span>
+                    </button>
+                  </div>
+                </div>
+
+                {editError && (
+                  <p
+                    role="alert"
+                    className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-900"
+                  >
+                    {editError}
+                  </p>
+                )}
+
+                <div className="flex flex-col-reverse gap-2 border-t border-zinc-100 pt-4 sm:flex-row sm:justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setEditOpen(false)}
+                    className="min-h-[44px] cursor-pointer rounded-2xl border border-zinc-300 bg-white px-5 py-2.5 text-sm font-semibold text-zinc-800 transition hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingProfile}
+                    aria-busy={savingProfile}
+                    className="min-h-[44px] cursor-pointer rounded-2xl bg-[#7B1113] px-6 py-2.5 text-sm font-semibold text-white transition hover:bg-[#610d0f] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] disabled:opacity-60"
+                  >
+                    {savingProfile ? "Saving..." : "Save Changes"}
+                  </button>
+                </div>
+              </div>
+            </motion.form>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* E. Connections Modal (Followers / Following / Discover) */}
+      <AnimatePresence>
+        {connectionsModalTab && (
+          <motion.div
+            initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setConnectionsModalTab(null)}
+            className="fixed inset-0 z-50 flex items-end justify-center bg-zinc-950/55 p-3 backdrop-blur-xs sm:items-center sm:p-4"
+          >
+            <motion.div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="connections-modal-title"
+              initial={
+                prefersReducedMotion
+                  ? { opacity: 1 }
+                  : { opacity: 0, scale: 0.96, y: 12 }
+              }
+              animate={
+                prefersReducedMotion
+                  ? { opacity: 1 }
+                  : { opacity: 1, scale: 1, y: 0 }
+              }
+              exit={
+                prefersReducedMotion
+                  ? { opacity: 0 }
+                  : { opacity: 0, scale: 0.96, y: 10 }
+              }
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+              onClick={(e) => e.stopPropagation()}
+              className="max-h-[85dvh] w-full max-w-md overflow-y-auto rounded-3xl border border-zinc-200 bg-white shadow-2xl"
+            >
+              <div className="flex items-center justify-between border-b border-zinc-100 px-5 py-4">
+                <div className="flex items-center gap-2">
+                  <Users
+                    aria-hidden="true"
+                    className="h-5 w-5 text-[#7B1113]"
+                    strokeWidth={1.5}
+                  />
+                  <h2
+                    id="connections-modal-title"
+                    className="text-base font-bold text-zinc-950"
+                  >
+                    HAU Connections
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setConnectionsModalTab(null)}
+                  aria-label="Close connections dialog"
+                  className="flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full text-zinc-600 transition hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                >
+                  <X aria-hidden="true" className="h-4 w-4" strokeWidth={1.5} />
+                </button>
+              </div>
+
+              <div className="p-4">
+                <div
+                  role="tablist"
+                  aria-label="Connection categories"
+                  className="mb-4 grid grid-cols-3 gap-1 rounded-2xl border border-zinc-200 bg-zinc-50 p-1"
+                >
+                  {(
+                    [
+                      { id: "followers", label: `Followers (${stats.followersCount})` },
+                      { id: "following", label: `Following (${stats.followingCount})` },
+                      { id: "discover", label: "Discover" },
+                    ] as const
+                  ).map((tab) => {
+                    const selected = connectionsModalTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={selected}
+                        onClick={() => {
+                          playAsmrSfx("tap");
+                          setConnectionsModalTab(tab.id);
+                        }}
+                        className={cn(
+                          "min-h-[40px] cursor-pointer rounded-xl px-2 py-1.5 text-xs font-semibold tabular-nums transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]",
+                          selected
+                            ? "bg-white text-zinc-950 shadow-xs"
+                            : "text-zinc-700 hover:text-zinc-950"
+                        )}
+                      >
+                        {tab.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {connectionsList.length === 0 ? (
+                  <div className="rounded-2xl border border-dashed border-zinc-300 bg-zinc-50 p-6 text-center">
+                    <p className="text-sm font-semibold text-zinc-900">
+                      {connectionsModalTab === "followers"
+                        ? "No followers yet"
+                        : connectionsModalTab === "following"
+                          ? "You are not following anyone yet"
+                          : "You follow all suggested Angelites"}
+                    </p>
+                    {connectionsModalTab !== "discover" && (
+                      <button
+                        type="button"
+                        onClick={() => setConnectionsModalTab("discover")}
+                        className="mt-3 inline-flex min-h-[40px] cursor-pointer items-center justify-center rounded-full bg-[#7B1113] px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-[#610d0f]"
+                      >
+                        Browse Angelites
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {connectionsList.map((student) => {
+                      const isPending = pendingFollowEmail === student.email;
+                      return (
+                        <div
+                          key={student.email}
+                          className="flex items-center justify-between gap-3 rounded-2xl border border-zinc-200 p-3"
+                        >
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <Image
+                              src={student.avatarUrl}
+                              alt={`${student.firstName} ${student.lastName}`}
+                              width={40}
+                              height={40}
+                              unoptimized
+                              className="h-10 w-10 shrink-0 rounded-full object-cover ring-1 ring-zinc-200"
+                            />
+                            <div className="min-w-0">
+                              <p className="truncate text-sm font-semibold text-zinc-950">
+                                {student.firstName} {student.lastName}
+                              </p>
+                              <p className="truncate text-xs text-zinc-700">
+                                {student.handle} · {student.college}
+                              </p>
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={isPending}
+                            aria-busy={isPending}
+                            aria-pressed={student.isFollowing}
+                            onClick={() => handleToggleFollow(student)}
+                            className={cn(
+                              "min-h-[40px] shrink-0 cursor-pointer rounded-full px-3.5 py-1.5 text-xs font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] disabled:opacity-60",
+                              student.isFollowing
+                                ? "border border-zinc-300 bg-white text-zinc-800 hover:bg-zinc-50"
+                                : "bg-[#7B1113] text-white hover:bg-[#610d0f]"
+                            )}
+                          >
+                            {isPending
+                              ? "Saving..."
+                              : student.isFollowing
+                                ? "Following"
+                                : "Follow"}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Photo Lightbox Modal */}
+      <AnimatePresence>
+        {lightboxPhoto && (
+          <motion.div
+            initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setLightboxPhoto(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/80 p-4 backdrop-blur-sm"
+          >
+            <motion.div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Campus photo preview"
+              initial={
+                prefersReducedMotion
+                  ? { opacity: 1 }
+                  : { opacity: 0, scale: 0.96 }
+              }
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.96 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md overflow-hidden rounded-3xl border border-white/15 bg-zinc-950 text-white shadow-2xl"
+            >
+              <div
+                className={cn(
+                  "relative aspect-[4/5] w-full bg-gradient-to-br",
+                  lightboxPhoto.gradient ??
+                    "from-[#7B1113] via-rose-800 to-amber-700"
+                )}
+              >
+                {lightboxPhoto.mediaUrl && (
+                  <Image
+                    src={lightboxPhoto.mediaUrl}
+                    alt={lightboxPhoto.caption || "Campus photo preview"}
+                    fill
+                    sizes="448px"
+                    unoptimized
+                    className="object-cover"
+                  />
+                )}
+                <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/35" />
+                <button
+                  type="button"
+                  onClick={() => setLightboxPhoto(null)}
+                  aria-label="Close photo preview"
+                  className="absolute top-3 right-3 flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full bg-black/50 text-white transition hover:bg-black/70 focus-visible:outline-2 focus-visible:outline-white"
+                >
+                  <X aria-hidden="true" className="h-4 w-4" strokeWidth={1.5} />
+                </button>
+                <div className="absolute inset-x-0 bottom-0 p-4">
+                  {lightboxPhoto.campusSpot && (
+                    <p className="inline-flex items-center gap-1 text-xs font-medium text-zinc-200">
+                      <MapPin aria-hidden="true" className="h-3.5 w-3.5" strokeWidth={1.5} />
+                      <span>{lightboxPhoto.campusSpot}</span>
+                    </p>
+                  )}
+                  {lightboxPhoto.caption && (
+                    <p className="mt-1 text-sm font-semibold leading-snug text-white">
+                      {lightboxPhoto.caption}
+                    </p>
+                  )}
+                  <p className="mt-1 text-xs text-zinc-300">
+                    {lightboxPhoto.createdAt}
+                  </p>
+                </div>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Share Post Modal */}
+      <SharePostModal
+        post={shareModalPost}
+        isReposted={Boolean(shareModalPost?.repostedByMe)}
+        onClose={() => setShareModalPost(null)}
+        onToggleRepost={handleToggleRepost}
+        onAnnounce={setLiveAnnouncement}
+      />
+    </div>
+  );
+}

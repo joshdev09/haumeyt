@@ -1,0 +1,168 @@
+"use client";
+
+import { useEffect, useState, type ReactNode } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { Navbar } from "@/components/Navbar";
+import {
+  clearStoredSession,
+  getStoredProfile,
+  isValidHauEmail,
+  saveStoredProfile,
+  saveStoredSession,
+} from "@/lib/utils";
+import type { AuthSession, UserProfile } from "@/types";
+
+interface AuthGateProps {
+  children: ReactNode;
+}
+
+interface SessionApiResponse {
+  ok?: boolean;
+  authenticated?: boolean;
+  session?: AuthSession | null;
+  profile?: UserProfile | null;
+}
+
+type GateState = "checking" | "app-ready" | "login-ready" | "redirecting";
+
+function hasMatchingSetupProfile(email: string): boolean {
+  const profile = getStoredProfile();
+  if (!profile) return false;
+  return profile.email.trim().toLowerCase() === email.trim().toLowerCase();
+}
+
+export function AuthGate({ children }: AuthGateProps) {
+  const pathname = usePathname();
+  const router = useRouter();
+  const [gateState, setGateState] = useState<GateState>("checking");
+
+  const isLoginRoute =
+    pathname === "/login" || pathname?.startsWith("/login/");
+  const isOnboardingRoute =
+    pathname === "/onboarding" || pathname?.startsWith("/onboarding/");
+
+  useEffect(() => {
+    if (isOnboardingRoute) return;
+
+    let cancelled = false;
+
+    async function verifySession() {
+      let validSession: AuthSession | null = null;
+      let serverProfile: UserProfile | null = null;
+
+      try {
+        const res = await fetch("/api/auth/session", { cache: "no-store" });
+        const data = (await res.json()) as SessionApiResponse;
+        if (cancelled) return;
+
+        if (
+          res.ok &&
+          data.ok &&
+          data.authenticated &&
+          data.session &&
+          isValidHauEmail(data.session.email)
+        ) {
+          validSession = data.session;
+          serverProfile = data.profile ?? null;
+        }
+      } catch {
+        if (cancelled) return;
+      }
+
+      if (validSession) {
+        saveStoredSession(validSession);
+        if (serverProfile) {
+          saveStoredProfile(serverProfile);
+        }
+        const hasProfile =
+          Boolean(serverProfile) || hasMatchingSetupProfile(validSession.email);
+
+        if (isLoginRoute) {
+          setGateState("redirecting");
+          router.replace(hasProfile ? "/" : "/onboarding");
+          return;
+        }
+
+        if (!hasProfile) {
+          setGateState("redirecting");
+          router.replace("/onboarding");
+          return;
+        }
+
+        setGateState("app-ready");
+        return;
+      }
+
+      clearStoredSession();
+      if (isLoginRoute) {
+        setGateState("login-ready");
+      } else {
+        setGateState("redirecting");
+        router.replace("/login");
+      }
+    }
+
+    void verifySession();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isLoginRoute, isOnboardingRoute, pathname, router]);
+
+  if (isOnboardingRoute) {
+    return <div className="flex-1">{children}</div>;
+  }
+
+  if (isLoginRoute) {
+    if (gateState === "login-ready") {
+      return <div className="flex-1">{children}</div>;
+    }
+
+    return (
+      <div className="flex min-h-dvh flex-1 flex-col items-center justify-center bg-[#F7F6F3] editorial-grid-bg px-4 text-[#0F0F13]">
+        <div className="flex flex-col items-center gap-3">
+          <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#7B1113] text-sm font-bold tracking-tight text-white shadow-sm">
+            H
+          </span>
+          <p className="text-xs font-medium text-zinc-500">
+            Checking your HAUmeyt session...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (gateState !== "app-ready") {
+    return (
+      <div className="flex min-h-dvh flex-1 flex-col items-center justify-center bg-[#F7F6F3] editorial-grid-bg px-4 text-[#0F0F13]">
+        <div className="flex flex-col items-center gap-3">
+          <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#7B1113] text-sm font-bold tracking-tight text-white shadow-sm">
+            H
+          </span>
+          <p className="text-xs font-medium text-zinc-500">
+            Verifying HAU student session...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-xl focus:bg-[#0F0F13] focus:px-4 focus:py-2.5 focus:text-sm focus:font-semibold focus:text-white focus:shadow-lg"
+      >
+        Skip to main content
+      </a>
+      <Navbar />
+      <main
+        id="main-content"
+        tabIndex={-1}
+        className="flex-1 pb-28 focus:outline-none md:pb-0 md:pl-64"
+      >
+        {children}
+      </main>
+    </>
+  );
+}

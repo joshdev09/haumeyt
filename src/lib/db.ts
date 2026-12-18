@@ -1,0 +1,2828 @@
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import {
+  extractPostHashtags,
+  formatEmailToHandle,
+  formatRelativeTime,
+} from "@/lib/utils";
+import type {
+  CampusEvent,
+  ChatAttachment,
+  ChatMessage,
+  ChatThread,
+  FeedPost,
+  FreedomWallCategory,
+  HauCollege,
+  MusicProvider,
+  MusicTwinProfile,
+  PostKind,
+  PostReply,
+  ProfileActivityPayload,
+  ProfileConnectionSummary,
+  ProfilePhotoItem,
+  ProfileReplyItem,
+  ShareRecipient,
+  StoryItem,
+  StudentOrg,
+  TapIdStudent,
+  UserProfile,
+} from "@/types";
+
+export const DEMO_USER_PROFILE: UserProfile = {
+  id: "user-joshua",
+  email: "hauemail@student.hau.edu.ph",
+  firstName: "Joshua",
+  lastName: "Halili",
+  handle: "@hauemail",
+  age: 20,
+  course: "BS Computer Science",
+  college: "SOC",
+  avatarUrl: "/images/accountant.svg",
+  bio: "SOC sophomore • Iced matcha & late night builds at SJH",
+  interests: ["Basketball", "Matcha", "Gym", "OPM Indie", "Coding"],
+  connectedMusicProviders: ["spotify"],
+  topTracks: ["Palagi - TJ Monterde", "Uhaw - Dilaw", "Espresso - Sabrina Carpenter"],
+  verifiedHau: true,
+  rfidTagId: "HAU-2026-0418",
+  createdAt: "2026-12-18T08:00:00.000Z",
+};
+
+export const SEED_STORIES: StoryItem[] = [
+  {
+    id: "st-1",
+    authorId: "stu-1",
+    authorName: "Kyla Santos",
+    handle: "@kylasantos",
+    college: "SNAMS",
+    avatarUrl: "/images/mabait.svg",
+    mediaGradient: "from-emerald-700 via-teal-600 to-lime-500",
+    caption: "After duty iced matcha run before 4PM microbio lab",
+    campusSpot: "Main Cafeteria",
+    postedAt: "14m ago",
+    seen: false,
+  },
+  {
+    id: "st-2",
+    authorId: "stu-2",
+    authorName: "Marco Reyes",
+    handle: "@marcoreyes",
+    college: "SEA",
+    avatarUrl: "/images/sabog.svg",
+    mediaGradient: "from-amber-700 via-orange-600 to-rose-500",
+    caption: "Pickup 5v5 at the Covered Court, pull up!",
+    campusSpot: "Covered Court",
+    postedAt: "32m ago",
+    seen: false,
+  },
+  {
+    id: "st-3",
+    authorId: "stu-3",
+    authorName: "Bea Mendoza",
+    handle: "@beamendoza",
+    college: "SOC",
+    avatarUrl: "/images/chinita_naka_glasses.svg",
+    mediaGradient: "from-indigo-900 via-violet-700 to-fuchsia-600",
+    caption: "Anyone else debugging React at GGN Ground Floor right now?",
+    campusSpot: "GGN Ground Floor",
+    postedAt: "1h ago",
+    seen: false,
+  },
+  {
+    id: "st-4",
+    authorId: "stu-4",
+    authorName: "Liam Cruz",
+    handle: "@liamcruz",
+    college: "SBA",
+    avatarUrl: "/images/stanna.svg",
+    mediaGradient: "from-rose-950 via-red-800 to-amber-600",
+    caption: "Obligatory sunset shot by HAU Chapel Plaza after midterms.",
+    campusSpot: "HAU Chapel Plaza",
+    postedAt: "2h ago",
+    seen: true,
+  },
+  {
+    id: "st-5",
+    authorId: "stu-5",
+    authorName: "Trixie Villanueva",
+    handle: "@trixiev",
+    college: "SHTM",
+    avatarUrl: "/images/Stranner.svg",
+    mediaGradient: "from-pink-700 via-rose-500 to-orange-400",
+    caption: "Culinary expo prep starts tomorrow morning!",
+    campusSpot: "PGN Building Lobby",
+    postedAt: "3h ago",
+    seen: true,
+  },
+  {
+    id: "st-6",
+    authorId: "stu-6",
+    authorName: "Danica Cruz",
+    handle: "@danicacruz",
+    college: "CCJEF",
+    avatarUrl: "/images/accountant.svg",
+    mediaGradient: "from-indigo-950 via-slate-800 to-blue-700",
+    caption: "Morning forensics lab walkthrough with the squad.",
+    campusSpot: "PGN Building Lobby",
+    postedAt: "4h ago",
+    seen: false,
+  },
+  {
+    id: "st-7",
+    authorId: "stu-7",
+    authorName: "Paolo Tan",
+    handle: "@paolotan",
+    college: "BED",
+    avatarUrl: "/images/sabog.svg",
+    mediaGradient: "from-violet-800 via-purple-700 to-fuchsia-600",
+    caption: "Acoustic rehearsal at the courtyard before dismissal.",
+    campusSpot: "Plaza of Martyrs",
+    postedAt: "5h ago",
+    seen: false,
+  },
+  {
+    id: "st-8",
+    authorId: "stu-8",
+    authorName: "Miggy Santos",
+    handle: "@miggy.santos",
+    college: "SOC",
+    avatarUrl: "/images/chinita_naka_glasses.svg",
+    mediaGradient: "from-zinc-900 via-indigo-900 to-sky-700",
+    caption: "Cold aircon + iced coffee = productive library sprint.",
+    campusSpot: "University Library",
+    postedAt: "6h ago",
+    seen: true,
+  },
+];
+
+export const SEED_POSTS: FeedPost[] = [
+  {
+    id: "post-1",
+    kind: "feed",
+    category: "lifestyle",
+    authorName: "Bea Mendoza",
+    authorHandle: "@beamendoza",
+    authorCollege: "SOC",
+    authorAvatar: "/images/chinita_naka_glasses.svg",
+    content:
+      "Tapped IDs with two new friends at GGN Ground Floor and found out we literally have a 94% Music Twin match on Spotify. OPM Indie supremacy is real.",
+    campusSpot: "GGN Ground Floor",
+    moodTag: "Music Twin",
+    likes: 84,
+    reposts: 12,
+    replies: [
+      {
+        id: "rep-1",
+        authorName: "Kyla Santos",
+        handle: "@kylasantos",
+        avatarUrl: "/images/mabait.svg",
+        text: "Drop the playlist! Need new study tracks for tonight.",
+        likes: 4,
+        likedByMe: false,
+        createdAt: "18m ago",
+      },
+    ],
+    createdAt: "25m ago",
+  },
+  {
+    id: "post-2",
+    kind: "freedom-wall",
+    category: "confession",
+    isAnonymous: true,
+    authorName: "Anonymous Angelite",
+    authorHandle: "@anon-snams",
+    authorCollege: "SNAMS",
+    authorAvatar: "/images/mabait.svg",
+    content:
+      "To the guy in PGN wearing the maroon hoodie holding two matcha lattes: you held the elevator for our whole clinical group even when you were clearly rushing for 7:30 AM class. Hope you aced your quiz today.",
+    campusSpot: "PGN Building Lobby",
+    moodTag: "Confession",
+    likes: 219,
+    reposts: 34,
+    replies: [
+      {
+        id: "rep-2",
+        authorName: "Marco Reyes",
+        handle: "@marcoreyes",
+        avatarUrl: "/images/sabog.svg",
+        text: "Wholesome PGN elevator lore continues.",
+        likes: 2,
+        likedByMe: false,
+        createdAt: "40m ago",
+      },
+    ],
+    createdAt: "1h ago",
+  },
+  {
+    id: "post-3",
+    kind: "snap",
+    category: "lifestyle",
+    authorName: "Marco Reyes",
+    authorHandle: "@marcoreyes",
+    authorCollege: "SEA",
+    authorAvatar: "/images/sabog.svg",
+    content:
+      "Golden hour hits different from the 4th floor drafting studio. Taking a 15-minute breather before plates due at midnight.",
+    imageGradient: "from-amber-600 via-rose-700 to-slate-900",
+    imageLabel: "SEA Drafting Studio • 5:42 PM",
+    campusSpot: "SJH Study Hall",
+    moodTag: "Campus Snap",
+    likes: 142,
+    reposts: 9,
+    replies: [],
+    createdAt: "2h ago",
+  },
+  {
+    id: "post-4",
+    kind: "freedom-wall",
+    category: "rant",
+    isAnonymous: true,
+    authorName: "Anonymous Angelite",
+    authorHandle: "@anon-sea",
+    authorCollege: "SEA",
+    authorAvatar: "/images/accountant.svg",
+    content:
+      "Walked across campus at 1:00 PM in full Pampanga heat and immediately unlocked 'basang kilikili' status before reaching the library aircon. Respect to everyone surviving afternoon classes.",
+    campusSpot: "University Library",
+    moodTag: "Rant",
+    likes: 348,
+    reposts: 76,
+    replies: [
+      {
+        id: "rep-3",
+        authorName: "Liam Cruz",
+        handle: "@liamcruz",
+        avatarUrl: "/images/stanna.svg",
+        text: "Library 3rd floor cold air saves lives every single afternoon.",
+        likes: 6,
+        likedByMe: false,
+        createdAt: "2h ago",
+      },
+    ],
+    createdAt: "3h ago",
+  },
+  {
+    id: "post-5",
+    kind: "freedom-wall",
+    category: "insight",
+    isAnonymous: false,
+    authorName: "Liam Cruz",
+    authorHandle: "@liamcruz",
+    authorCollege: "SBA",
+    authorAvatar: "/images/stanna.svg",
+    content:
+      "PSA for freshmen: always use Share Session Details when meeting someone new from online for study sessions or org pickups. Takes 2 seconds and keeps everyone chill.",
+    campusSpot: "HAU Chapel Plaza",
+    moodTag: "Campus Tip",
+    likes: 165,
+    reposts: 41,
+    replies: [],
+    createdAt: "5h ago",
+  },
+];
+
+export const SEED_TAP_STUDENTS: TapIdStudent[] = [
+  {
+    id: "tap-1",
+    rfidCode: "HAU-RFID-8821",
+    firstName: "Kyla",
+    lastName: "Santos",
+    handle: "@kylasantos",
+    course: "BS Nursing",
+    college: "SNAMS",
+    yearLevel: "3rd Year",
+    avatarUrl: "/images/mabait.svg",
+    bio: "Matcha enthusiast, clinical duty survivor & weekend hiker.",
+    interests: ["Matcha", "Nursing", "Outdoors", "OPM Indie"],
+    musicMatchPercent: 93,
+    musicProvider: "spotify",
+    sharedArtists: ["TJ Monterde", "Ben&Ben", "Laufey"],
+    sharedTrack: "Palagi by TJ Monterde",
+    campusSpot: "PGN Building Lobby",
+    verifiedHau: true,
+  },
+  {
+    id: "tap-2",
+    rfidCode: "HAU-RFID-3409",
+    firstName: "Bea",
+    lastName: "Mendoza",
+    handle: "@beamendoza",
+    course: "BS Computer Science",
+    college: "SOC",
+    yearLevel: "2nd Year",
+    avatarUrl: "/images/chinita_naka_glasses.svg",
+    bio: "Full stack builder, late night Valorant & chill playlist curator.",
+    interests: ["Coding", "Valorant", "Iced Coffee", "Late Night Sturdy"],
+    musicMatchPercent: 96,
+    musicProvider: "spotify",
+    sharedArtists: ["Dilaw", "NIKI", "Wave to Earth"],
+    sharedTrack: "Uhaw by Dilaw",
+    campusSpot: "GGN Ground Floor",
+    verifiedHau: true,
+  },
+  {
+    id: "tap-3",
+    rfidCode: "HAU-RFID-5174",
+    firstName: "Marco",
+    lastName: "Reyes",
+    handle: "@marcoreyes",
+    course: "BS Architecture",
+    college: "SEA",
+    yearLevel: "4th Year",
+    avatarUrl: "/images/sabog.svg",
+    bio: "Covered court hoop sessions & 2AM model-making.",
+    interests: ["Basketball", "Gym", "Biceps", "Street Food"],
+    musicMatchPercent: 84,
+    musicProvider: "apple",
+    sharedArtists: ["Kendrick Lamar", "Frank Ocean", "Al James"],
+    sharedTrack: "Nights by Frank Ocean",
+    campusSpot: "Covered Court",
+    verifiedHau: true,
+  },
+];
+
+export const SEED_MUSIC_TWINS: MusicTwinProfile[] = [
+  {
+    id: "mt-1",
+    name: "Bea Mendoza",
+    handle: "@beamendoza",
+    college: "SOC",
+    course: "BS Computer Science",
+    avatarUrl: "/images/chinita_naka_glasses.svg",
+    provider: "spotify",
+    matchPercent: 96,
+    listeningAura: "Midnight Lo-Fi & OPM Indie",
+    vibeTags: ["OPM Indie", "Dream Pop", "Coding Beats"],
+    topTrack: {
+      id: "trk-1",
+      title: "Uhaw (Tayong Lahat)",
+      artist: "Dilaw",
+      albumColor: "from-indigo-600 to-purple-700",
+      duration: "4:01",
+    },
+    sharedTracks: [
+      {
+        id: "trk-1b",
+        title: "Seasons",
+        artist: "wave to earth",
+        albumColor: "from-slate-700 to-indigo-800",
+        duration: "4:16",
+      },
+      {
+        id: "trk-1c",
+        title: "Backburner",
+        artist: "NIKI",
+        albumColor: "from-rose-700 to-amber-700",
+        duration: "3:56",
+      },
+    ],
+    rfidCode: "HAU-RFID-3409",
+    connected: false,
+  },
+  {
+    id: "mt-2",
+    name: "Kyla Santos",
+    handle: "@kylasantos",
+    college: "SNAMS",
+    course: "BS Nursing",
+    avatarUrl: "/images/mabait.svg",
+    provider: "spotify",
+    matchPercent: 93,
+    listeningAura: "Soft Matcha Acoustic",
+    vibeTags: ["Acoustic", "Jazz Pop", "Study Calm"],
+    topTrack: {
+      id: "trk-2",
+      title: "Palagi",
+      artist: "TJ Monterde",
+      albumColor: "from-emerald-600 to-teal-700",
+      duration: "3:38",
+    },
+    sharedTracks: [
+      {
+        id: "trk-2b",
+        title: "From The Start",
+        artist: "Laufey",
+        albumColor: "from-amber-600 to-emerald-700",
+        duration: "2:49",
+      },
+    ],
+    rfidCode: "HAU-RFID-8821",
+    connected: true,
+  },
+  {
+    id: "mt-3",
+    name: "Marco Reyes",
+    handle: "@marcoreyes",
+    college: "SEA",
+    course: "BS Architecture",
+    avatarUrl: "/images/sabog.svg",
+    provider: "apple",
+    matchPercent: 87,
+    listeningAura: "Late Night R&B & Courtside Bounce",
+    vibeTags: ["R&B", "Pinoy Hip-Hop", "Gym PR"],
+    topTrack: {
+      id: "trk-3",
+      title: "Nights",
+      artist: "Frank Ocean",
+      albumColor: "from-orange-600 to-rose-700",
+      duration: "5:07",
+    },
+    sharedTracks: [
+      {
+        id: "trk-3b",
+        title: "Pa-Umaga",
+        artist: "Al James",
+        albumColor: "from-zinc-800 to-orange-700",
+        duration: "3:22",
+      },
+    ],
+    rfidCode: "HAU-RFID-5174",
+    connected: false,
+  },
+  {
+    id: "mt-4",
+    name: "Trixie Villanueva",
+    handle: "@trixiev",
+    college: "SHTM",
+    course: "BS Hospitality Management",
+    avatarUrl: "/images/Stranner.svg",
+    provider: "apple",
+    matchPercent: 82,
+    listeningAura: "Golden Hour Pop & K-R&B",
+    vibeTags: ["K-Pop", "Synth Pop", "Roadtrip"],
+    topTrack: {
+      id: "trk-4",
+      title: "Espresso",
+      artist: "Sabrina Carpenter",
+      albumColor: "from-pink-600 to-fuchsia-700",
+      duration: "2:55",
+    },
+    sharedTracks: [
+      {
+        id: "trk-4b",
+        title: "Supernatural",
+        artist: "NewJeans",
+        albumColor: "from-blue-600 to-pink-600",
+        duration: "3:11",
+      },
+    ],
+    rfidCode: "HAU-RFID-9910",
+    connected: false,
+  },
+];
+
+export const SEED_CHAT_THREADS: ChatThread[] = [
+  {
+    id: "chat-1",
+    participantName: "Bea Mendoza",
+    participantHandle: "@beamendoza",
+    participantCollege: "SOC",
+    participantAvatar: "/images/chinita_naka_glasses.svg",
+    online: true,
+    lastMessagePreview: "Uploaded the Data Structures reviewer PDF!",
+    lastActive: "2m ago",
+    unreadCount: 2,
+    messages: [
+      {
+        id: "m-1",
+        senderId: "them",
+        text: "Hey! Nice tapping IDs earlier at GGN. Here's the reviewer for tomorrow's quiz.",
+        sentAt: "4:12 PM",
+      },
+      {
+        id: "m-2",
+        senderId: "them",
+        text: "Let me know if you want to hop on a quick voice call to review trees & graphs.",
+        sentAt: "4:13 PM",
+        attachment: {
+          id: "att-1",
+          type: "document",
+          name: "SOC_Data_Structures_Reviewer.pdf",
+          sizeLabel: "2.4 MB",
+          mimeLabel: "PDF Document",
+        },
+      },
+    ],
+  },
+  {
+    id: "chat-2",
+    participantName: "Kyla Santos",
+    participantHandle: "@kylasantos",
+    participantCollege: "SNAMS",
+    participantAvatar: "/images/mabait.svg",
+    online: true,
+    lastMessagePreview: "Matcha meetup at Main Cafeteria at 5:30?",
+    lastActive: "19m ago",
+    unreadCount: 0,
+    messages: [
+      {
+        id: "m-3",
+        senderId: "me",
+        text: "Yo our Music Twin score was 93%?!",
+        sentAt: "3:45 PM",
+      },
+      {
+        id: "m-4",
+        senderId: "them",
+        text: "Matcha meetup at Main Cafeteria at 5:30? Send me a Session Card if you're heading over!",
+        sentAt: "3:51 PM",
+      },
+    ],
+  },
+  {
+    id: "chat-3",
+    participantName: "Marco Reyes",
+    participantHandle: "@marcoreyes",
+    participantCollege: "SEA",
+    participantAvatar: "/images/sabog.svg",
+    online: false,
+    lastMessagePreview: "SEA_CAD_Floorplan_Final.docx",
+    lastActive: "1h ago",
+    unreadCount: 0,
+    messages: [
+      {
+        id: "m-5",
+        senderId: "them",
+        text: "Bro check the org booth layout file before tonight's deadline.",
+        sentAt: "2:20 PM",
+        attachment: {
+          id: "att-2",
+          type: "document",
+          name: "SEA_Booth_Schedule_2026.docx",
+          sizeLabel: "840 KB",
+          mimeLabel: "Word Document",
+        },
+      },
+    ],
+  },
+];
+
+export const SEED_CAMPUS_EVENTS: CampusEvent[] = [
+  {
+    id: "ev-1",
+    title: "SOC HackNight & Music Twin Mixer",
+    organizer: "CodeGeeks HAU",
+    college: "SOC",
+    dateLabel: "Dec 20, 2026",
+    timeLabel: "5:00 PM to 9:00 PM",
+    venue: "GGN Ground Floor Atrium",
+    description:
+      "Lightning demos, Tap ID icebreakers, and live Music Twin matching with free iced coffee for verified Angelites.",
+    goingCount: 148,
+    isGoing: false,
+    bannerGradient: "from-blue-900 via-indigo-800 to-violet-700",
+    tags: ["Tech", "Mixer", "Free Coffee"],
+  },
+  {
+    id: "ev-2",
+    title: "Angelites 3x3 Intramural Courtside Jam",
+    organizer: "SEA Student Council",
+    college: "SEA",
+    dateLabel: "Dec 21, 2026",
+    timeLabel: "3:30 PM to 7:00 PM",
+    venue: "HAU Covered Court",
+    description:
+      "Inter-college 3x3 basketball showcase plus acoustic sets and campus street food booths.",
+    goingCount: 284,
+    isGoing: true,
+    bannerGradient: "from-amber-800 via-orange-700 to-red-800",
+    tags: ["Basketball", "Sports", "Open Court"],
+  },
+  {
+    id: "ev-3",
+    title: "SNAMS Wellness & Matcha Pop-Up",
+    organizer: "Nursing Student Alliance",
+    college: "SNAMS",
+    dateLabel: "Dec 22, 2026",
+    timeLabel: "10:00 AM to 4:00 PM",
+    venue: "PGN Building Lobby",
+    description:
+      "Free blood pressure checks, mental health decompression corner, and student-crafted ceremonial matcha.",
+    goingCount: 192,
+    isGoing: false,
+    bannerGradient: "from-emerald-800 via-teal-700 to-green-600",
+    tags: ["Wellness", "Matcha", "Community"],
+  },
+  {
+    id: "ev-4",
+    title: "SBA Founders Pitch & Thrift Fair",
+    organizer: "Junior Philippine Institute of Accountants",
+    college: "SBA",
+    dateLabel: "Dec 23, 2026",
+    timeLabel: "1:00 PM to 6:00 PM",
+    venue: "HAU Chapel Plaza",
+    description:
+      "Student-owned brands, curated thrift racks, and 3-minute startup pitches.",
+    goingCount: 215,
+    isGoing: false,
+    bannerGradient: "from-rose-900 via-red-800 to-amber-700",
+    tags: ["Business", "Thrift", "Fair"],
+  },
+  {
+    id: "ev-5",
+    title: "Forensics & Criminology Crime Lab Open House",
+    organizer: "CCJEF Forensics Society",
+    college: "CCJEF",
+    dateLabel: "Jan 8, 2027",
+    timeLabel: "9:00 AM to 3:00 PM",
+    venue: "CCJEF Mock Investigation Wing",
+    description:
+      "Hands-on fingerprint dusting demo, mock crime scene walkthrough, and org recruitment.",
+    goingCount: 112,
+    isGoing: false,
+    bannerGradient: "from-indigo-950 via-slate-800 to-indigo-700",
+    tags: ["Forensics", "Workshop"],
+  },
+  {
+    id: "ev-6",
+    title: "SHTM Global Flavors Tasting Night",
+    organizer: "HAU Culinary Guild",
+    college: "SHTM",
+    dateLabel: "Jan 10, 2027",
+    timeLabel: "4:00 PM to 8:00 PM",
+    venue: "SHTM Training Kitchens",
+    description:
+      "Kapampangan fusion tasting stations curated by SHTM hospitality & culinary seniors.",
+    goingCount: 263,
+    isGoing: false,
+    bannerGradient: "from-pink-800 via-rose-600 to-orange-500",
+    tags: ["Food", "Culinary", "Showcase"],
+  },
+  {
+    id: "ev-7",
+    title: "BED Senior High Acoustic & Art Courtyard",
+    organizer: "HAU BED Student Government",
+    college: "BED",
+    dateLabel: "Jan 12, 2027",
+    timeLabel: "2:00 PM to 5:30 PM",
+    venue: "Plaza of Martyrs",
+    description:
+      "Open mic, zine swap, and senior high org fair welcoming incoming Angelites.",
+    goingCount: 174,
+    isGoing: false,
+    bannerGradient: "from-violet-800 via-purple-700 to-fuchsia-600",
+    tags: ["Music", "Arts", "SHS"],
+  },
+];
+
+export const SEED_STUDENT_ORGS: StudentOrg[] = [
+  {
+    id: "org-sea",
+    acronym: "SEA-CSC",
+    name: "Engineering & Architecture Guild",
+    college: "SEA",
+    membersCount: 640,
+    description: "Design reviews, CAD bootcamps, and intramural basketball leagues.",
+    focus: "Engineering, Architecture & Design",
+    accentColor: "#B45309",
+    joined: false,
+  },
+  {
+    id: "org-soc",
+    acronym: "CodeGeeks",
+    name: "HAU Society of Computing Innovators",
+    college: "SOC",
+    membersCount: 520,
+    description: "Weekly build nights, hackathon squads, AI study groups, and esports.",
+    focus: "Software, AI & Cybersecurity",
+    accentColor: "#2563EB",
+    joined: true,
+  },
+  {
+    id: "org-snams",
+    acronym: "SNAMS-Care",
+    name: "Allied Health & Nursing Circle",
+    college: "SNAMS",
+    membersCount: 710,
+    description: "Clinical skills mentoring, medical missions, and wellness outreach.",
+    focus: "Nursing, MedTech & Public Health",
+    accentColor: "#059669",
+    joined: false,
+  },
+  {
+    id: "org-ccjef",
+    acronym: "CSI-HAU",
+    name: "Criminal Justice & Forensics Society",
+    college: "CCJEF",
+    membersCount: 380,
+    description: "Forensic workshops, defense seminars, and campus safety initiatives.",
+    focus: "Criminology & Forensic Science",
+    accentColor: "#4338CA",
+    joined: false,
+  },
+  {
+    id: "org-shtm",
+    acronym: "Chefs & Voyagers",
+    name: "Hospitality & Tourism Ambassadors",
+    college: "SHTM",
+    membersCount: 455,
+    description: "Culinary pop-ups, events management, and cultural heritage tours.",
+    focus: "Culinary, Events & Tourism",
+    accentColor: "#DB2777",
+    joined: false,
+  },
+  {
+    id: "org-sba",
+    acronym: "JPIA-HAU",
+    name: "Accountancy & Founders Collective",
+    college: "SBA",
+    membersCount: 690,
+    description: "CPA review circles, student venture incubators, and finance summits.",
+    focus: "Accountancy, Finance & Startups",
+    accentColor: "#7B1113",
+    joined: false,
+  },
+  {
+    id: "org-bed",
+    acronym: "BED-Voice",
+    name: "Basic Education Creatives & Council",
+    college: "BED",
+    membersCount: 830,
+    description: "Senior high leadership, campus journalism, debates, and acoustic clubs.",
+    focus: "Leadership, Arts & SHS Community",
+    accentColor: "#7C3AED",
+    joined: false,
+  },
+];
+
+// In-memory store for API Route Handlers during runtime
+const runtimePosts: FeedPost[] = [...SEED_POSTS];
+
+export function getAllPosts(): FeedPost[] {
+  return runtimePosts;
+}
+
+export function addPost(post: FeedPost): FeedPost {
+  runtimePosts.unshift(post);
+  return post;
+}
+
+// ============================================================================
+// Supabase Server-Side Postgres Client & Live Persistence Layer
+// ============================================================================
+
+const globalForSupabase = globalThis as unknown as {
+  __haumeytSupabaseAdmin?: SupabaseClient;
+  __haumeytProfilesFallback?: Map<string, UserProfile>;
+  __haumeytLikesFallback?: Map<string, Set<string>>;
+  __haumeytRepostsFallback?: Map<string, Set<string>>;
+  __haumeytBookmarksFallback?: Map<string, Set<string>>;
+  __haumeytStoriesFallback?: StoryItem[];
+  __haumeytStoryReactionsFallback?: Map<string, number>;
+  __haumeytReplyLikesFallback?: Map<string, Set<string>>;
+  __haumeytFollowsFallback?: Map<string, Set<string>>;
+  __haumeytDirectMessagesFallback?: FallbackDirectMessage[];
+};
+
+interface FallbackDirectMessage {
+  id: string;
+  senderEmail: string;
+  recipientEmail: string;
+  body: string;
+  sharedPostId: string | null;
+  createdAt: string;
+}
+
+const fallbackProfiles =
+  globalForSupabase.__haumeytProfilesFallback ?? new Map<string, UserProfile>();
+if (!globalForSupabase.__haumeytProfilesFallback) {
+  globalForSupabase.__haumeytProfilesFallback = fallbackProfiles;
+}
+
+const fallbackLikes =
+  globalForSupabase.__haumeytLikesFallback ?? new Map<string, Set<string>>();
+if (!globalForSupabase.__haumeytLikesFallback) {
+  globalForSupabase.__haumeytLikesFallback = fallbackLikes;
+}
+
+const fallbackReposts =
+  globalForSupabase.__haumeytRepostsFallback ?? new Map<string, Set<string>>();
+if (!globalForSupabase.__haumeytRepostsFallback) {
+  globalForSupabase.__haumeytRepostsFallback = fallbackReposts;
+}
+
+const fallbackBookmarks =
+  globalForSupabase.__haumeytBookmarksFallback ?? new Map<string, Set<string>>();
+if (!globalForSupabase.__haumeytBookmarksFallback) {
+  globalForSupabase.__haumeytBookmarksFallback = fallbackBookmarks;
+}
+
+const fallbackStories =
+  globalForSupabase.__haumeytStoriesFallback ?? [...SEED_STORIES];
+if (!globalForSupabase.__haumeytStoriesFallback) {
+  globalForSupabase.__haumeytStoriesFallback = fallbackStories;
+}
+
+const fallbackStoryReactions =
+  globalForSupabase.__haumeytStoryReactionsFallback ??
+  new Map<string, number>();
+if (!globalForSupabase.__haumeytStoryReactionsFallback) {
+  globalForSupabase.__haumeytStoryReactionsFallback = fallbackStoryReactions;
+}
+
+const fallbackReplyLikes =
+  globalForSupabase.__haumeytReplyLikesFallback ??
+  new Map<string, Set<string>>();
+if (!globalForSupabase.__haumeytReplyLikesFallback) {
+  globalForSupabase.__haumeytReplyLikesFallback = fallbackReplyLikes;
+}
+
+const fallbackFollows =
+  globalForSupabase.__haumeytFollowsFallback ??
+  new Map<string, Set<string>>();
+if (!globalForSupabase.__haumeytFollowsFallback) {
+  globalForSupabase.__haumeytFollowsFallback = fallbackFollows;
+}
+
+const fallbackDirectMessages =
+  globalForSupabase.__haumeytDirectMessagesFallback ?? [];
+if (!globalForSupabase.__haumeytDirectMessagesFallback) {
+  globalForSupabase.__haumeytDirectMessagesFallback = fallbackDirectMessages;
+}
+
+interface DirectMessageRow {
+  id: string;
+  sender_email: string;
+  recipient_email: string;
+  body: string;
+  shared_post_id: string | null;
+  created_at: string;
+}
+
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isSupabaseConfigured(): boolean {
+  if (typeof window !== "undefined") return false;
+  const url = process.env.SUPABASE_URL?.trim();
+  const key =
+    process.env.SUPABASE_SECRET_KEY?.trim() ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  return Boolean(url && key);
+}
+
+export function getSupabaseAdmin(): SupabaseClient | null {
+  if (typeof window !== "undefined") return null;
+  const url = process.env.SUPABASE_URL?.trim();
+  const key =
+    process.env.SUPABASE_SECRET_KEY?.trim() ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  if (!url || !key) return null;
+
+  if (!globalForSupabase.__haumeytSupabaseAdmin) {
+    globalForSupabase.__haumeytSupabaseAdmin = createClient(url, key, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+        detectSessionInUrl: false,
+      },
+    });
+  }
+  return globalForSupabase.__haumeytSupabaseAdmin;
+}
+
+interface ProfileRow {
+  id: string;
+  email: string;
+  first_name: string;
+  last_name: string;
+  handle: string;
+  age: number;
+  course: string;
+  college: HauCollege;
+  avatar_url: string;
+  bio: string;
+  interests: string[] | null;
+  connected_music_providers: string[] | null;
+  top_tracks: string[] | null;
+  verified_hau: boolean;
+  rfid_tag_id: string | null;
+  created_at: string;
+}
+
+interface PostRow {
+  id: string;
+  author_email: string;
+  kind: PostKind;
+  category: FreedomWallCategory;
+  is_anonymous: boolean;
+  content: string;
+  campus_spot: string | null;
+  mood_tag: string | null;
+  hashtags: string[] | null;
+  image_gradient: string | null;
+  image_label: string | null;
+  seed_likes: number | null;
+  seed_reposts: number | null;
+  created_at: string;
+}
+
+interface ReplyRow {
+  id: string;
+  post_id: string;
+  parent_reply_id: string | null;
+  author_email: string;
+  text: string;
+  created_at: string;
+}
+
+interface StoryRow {
+  id: string;
+  author_email: string;
+  media_gradient: string;
+  media_url: string | null;
+  caption: string;
+  campus_spot: string;
+  created_at: string;
+  expires_at: string;
+}
+
+function mapProfileRow(row: ProfileRow): UserProfile {
+  const providers = (row.connected_music_providers ?? []).filter(
+    (p): p is MusicProvider => p === "spotify" || p === "apple"
+  );
+  return {
+    id: row.id,
+    email: row.email,
+    firstName: row.first_name,
+    lastName: row.last_name,
+    handle: row.handle,
+    age: row.age,
+    course: row.course,
+    college: row.college,
+    avatarUrl: row.avatar_url,
+    bio: row.bio ?? "",
+    interests: row.interests ?? [],
+    connectedMusicProviders: providers,
+    topTracks: row.top_tracks ?? [],
+    verifiedHau: Boolean(row.verified_hau),
+    rfidTagId: row.rfid_tag_id ?? undefined,
+    createdAt: row.created_at,
+  };
+}
+
+function buildDefaultProfile(
+  email: string,
+  fallback?: Partial<UserProfile>
+): UserProfile {
+  const normalized = email.trim().toLowerCase();
+  const handle = fallback?.handle?.trim() || formatEmailToHandle(normalized);
+  const local = normalized.split("@")[0] ?? "angelite";
+  const firstFallback =
+    fallback?.firstName?.trim() ||
+    local.charAt(0).toUpperCase() + local.slice(1, 16);
+  const lastFallback = fallback?.lastName?.trim() || "Angelite";
+
+  return {
+    id: fallback?.id ?? `user-${local}`,
+    email: normalized,
+    firstName: firstFallback,
+    lastName: lastFallback,
+    handle,
+    age:
+      typeof fallback?.age === "number" &&
+      fallback.age >= 15 &&
+      fallback.age <= 99
+        ? fallback.age
+        : 20,
+    course: fallback?.course?.trim() || "BS Computer Science",
+    college: fallback?.college ?? "SOC",
+    avatarUrl: fallback?.avatarUrl?.trim() || "/images/accountant.svg",
+    bio: fallback?.bio ?? "",
+    interests: fallback?.interests ?? ["Campus Life"],
+    connectedMusicProviders: fallback?.connectedMusicProviders ?? [],
+    topTracks: fallback?.topTracks ?? [],
+    verifiedHau: true,
+    rfidTagId: fallback?.rfidTagId ?? "HAU-2026-0418",
+    createdAt: fallback?.createdAt ?? new Date().toISOString(),
+  };
+}
+
+export async function getProfileByEmail(
+  email: string
+): Promise<UserProfile | null> {
+  const normalized = email.trim().toLowerCase();
+  const supabase = getSupabaseAdmin();
+
+  if (!supabase) {
+    return fallbackProfiles.get(normalized) ?? null;
+  }
+
+  const { data, error } = await supabase
+    .from("profiles")
+    .select("*")
+    .eq("email", normalized)
+    .maybeSingle<ProfileRow>();
+
+  if (error) {
+    throw new Error(`Failed to fetch profile: ${error.message}`);
+  }
+  return data ? mapProfileRow(data) : null;
+}
+
+export async function upsertProfile(profile: UserProfile): Promise<UserProfile> {
+  const normalized = profile.email.trim().toLowerCase();
+  const clean: UserProfile = {
+    ...profile,
+    email: normalized,
+    handle: profile.handle?.trim() || formatEmailToHandle(normalized),
+    verifiedHau: true,
+  };
+
+  const supabase = getSupabaseAdmin();
+  if (!supabase) {
+    fallbackProfiles.set(normalized, clean);
+    return clean;
+  }
+
+  const { data, error } = await supabase
+    .from("profiles")
+    .upsert(
+      {
+        email: clean.email,
+        first_name: clean.firstName,
+        last_name: clean.lastName,
+        handle: clean.handle,
+        age: clean.age,
+        course: clean.course,
+        college: clean.college,
+        avatar_url: clean.avatarUrl,
+        bio: clean.bio,
+        interests: clean.interests,
+        connected_music_providers: clean.connectedMusicProviders,
+        top_tracks: clean.topTracks,
+        verified_hau: clean.verifiedHau,
+        rfid_tag_id: clean.rfidTagId ?? null,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "email" }
+    )
+    .select("*")
+    .single<ProfileRow>();
+
+  if (error || !data) {
+    throw new Error(
+      `Failed to save profile: ${error?.message ?? "No data returned"}`
+    );
+  }
+  return mapProfileRow(data);
+}
+
+export async function ensureProfileExists(
+  email: string,
+  fallback?: Partial<UserProfile>
+): Promise<UserProfile> {
+  const existing = await getProfileByEmail(email);
+  if (existing) return existing;
+  return upsertProfile(buildDefaultProfile(email, fallback));
+}
+
+export async function listFeedPosts(
+  viewerEmail?: string | null
+): Promise<FeedPost[]> {
+  const normalizedViewer = viewerEmail?.trim().toLowerCase() ?? null;
+  const supabase = getSupabaseAdmin();
+
+  if (!supabase) {
+    return runtimePosts.map((post) => {
+      const likeSet = fallbackLikes.get(post.id);
+      const repostSet = fallbackReposts.get(post.id);
+      const bookmarkSet = fallbackBookmarks.get(post.id);
+      return {
+        ...post,
+        likes: post.likes + (likeSet?.size ?? 0),
+        likedByMe: normalizedViewer
+          ? Boolean(likeSet?.has(normalizedViewer))
+          : Boolean(post.likedByMe),
+        reposts: post.reposts + (repostSet?.size ?? 0),
+        repostedByMe: normalizedViewer
+          ? Boolean(repostSet?.has(normalizedViewer))
+          : Boolean(post.repostedByMe),
+        bookmarked: normalizedViewer
+          ? Boolean(bookmarkSet?.has(normalizedViewer))
+          : Boolean(post.bookmarked),
+        replies: post.replies.map((reply) => {
+          const replyLikeSet = fallbackReplyLikes.get(reply.id);
+          return {
+            ...reply,
+            likes: (reply.likes ?? 0) + (replyLikeSet?.size ?? 0),
+            likedByMe: normalizedViewer
+              ? Boolean(replyLikeSet?.has(normalizedViewer))
+              : Boolean(reply.likedByMe),
+          };
+        }),
+      };
+    });
+  }
+
+  const { data: postRows, error: postsError } = await supabase
+    .from("posts")
+    .select("*")
+    .order("created_at", { ascending: false })
+    .limit(100)
+    .returns<PostRow[]>();
+
+  if (postsError) {
+    throw new Error(`Failed to fetch posts: ${postsError.message}`);
+  }
+
+  if (!postRows || postRows.length === 0) {
+    return [];
+  }
+
+  const postIds = postRows.map((row) => row.id);
+
+  const [likesRes, repostsRes, bookmarksRes, repliesRes] = await Promise.all([
+    supabase
+      .from("post_likes")
+      .select("post_id, user_email")
+      .in("post_id", postIds)
+      .returns<Array<{ post_id: string; user_email: string }>>(),
+    supabase
+      .from("post_reposts")
+      .select("post_id, user_email")
+      .in("post_id", postIds)
+      .returns<Array<{ post_id: string; user_email: string }>>(),
+    normalizedViewer
+      ? supabase
+          .from("post_bookmarks")
+          .select("post_id")
+          .eq("user_email", normalizedViewer)
+          .in("post_id", postIds)
+          .returns<Array<{ post_id: string }>>()
+      : Promise.resolve({
+          data: [] as Array<{ post_id: string }>,
+          error: null,
+        }),
+    supabase
+      .from("post_replies")
+      .select("*")
+      .in("post_id", postIds)
+      .order("created_at", { ascending: true })
+      .returns<ReplyRow[]>(),
+  ]);
+
+  if (likesRes.error) {
+    throw new Error(`Failed to load post likes: ${likesRes.error.message}`);
+  }
+  if (repostsRes.error) {
+    throw new Error(`Failed to load post reposts: ${repostsRes.error.message}`);
+  }
+  if (bookmarksRes.error) {
+    throw new Error(
+      `Failed to load post bookmarks: ${bookmarksRes.error.message}`
+    );
+  }
+  if (repliesRes.error) {
+    throw new Error(`Failed to load post replies: ${repliesRes.error.message}`);
+  }
+
+  const emailSet = new Set<string>();
+  postRows.forEach((p) => emailSet.add(p.author_email));
+  (repliesRes.data ?? []).forEach((r) => emailSet.add(r.author_email));
+
+  const profileMap = new Map<string, ProfileRow>();
+  if (emailSet.size > 0) {
+    const { data: profilesData, error: profilesError } = await supabase
+      .from("profiles")
+      .select("*")
+      .in("email", Array.from(emailSet))
+      .returns<ProfileRow[]>();
+    if (profilesError) {
+      throw new Error(
+        `Failed to load author profiles: ${profilesError.message}`
+      );
+    }
+    (profilesData ?? []).forEach((prof) => {
+      profileMap.set(prof.email, prof);
+    });
+  }
+
+  const likesByPost = new Map<string, Set<string>>();
+  (likesRes.data ?? []).forEach((row) => {
+    const set = likesByPost.get(row.post_id) ?? new Set<string>();
+    set.add(row.user_email);
+    likesByPost.set(row.post_id, set);
+  });
+
+  const repostsByPost = new Map<string, Set<string>>();
+  (repostsRes.data ?? []).forEach((row) => {
+    const set = repostsByPost.get(row.post_id) ?? new Set<string>();
+    set.add(row.user_email);
+    repostsByPost.set(row.post_id, set);
+  });
+
+  const bookmarkedPosts = new Set<string>(
+    (bookmarksRes.data ?? []).map((row) => row.post_id)
+  );
+
+  const replyRows = repliesRes.data ?? [];
+  const replyIds = replyRows.map((r) => r.id);
+  const replyLikesByReply = new Map<string, Set<string>>();
+
+  if (replyIds.length > 0) {
+    const { data: replyLikesData, error: replyLikesError } = await supabase
+      .from("post_reply_likes")
+      .select("reply_id, user_email")
+      .in("reply_id", replyIds)
+      .returns<Array<{ reply_id: string; user_email: string }>>();
+
+    if (replyLikesError) {
+      throw new Error(
+        `Failed to load comment likes: ${replyLikesError.message}`
+      );
+    }
+
+    (replyLikesData ?? []).forEach((row) => {
+      const set = replyLikesByReply.get(row.reply_id) ?? new Set<string>();
+      set.add(row.user_email);
+      replyLikesByReply.set(row.reply_id, set);
+    });
+  }
+
+  const replyHandleById = new Map<string, string>();
+  replyRows.forEach((row) => {
+    const author = profileMap.get(row.author_email);
+    replyHandleById.set(
+      row.id,
+      author?.handle ?? formatEmailToHandle(row.author_email)
+    );
+  });
+
+  const repliesByPost = new Map<string, PostReply[]>();
+  replyRows.forEach((row) => {
+    const author = profileMap.get(row.author_email);
+    const replyLikeSet = replyLikesByReply.get(row.id);
+    const list = repliesByPost.get(row.post_id) ?? [];
+    list.push({
+      id: row.id,
+      parentReplyId: row.parent_reply_id ?? undefined,
+      replyToHandle: row.parent_reply_id
+        ? replyHandleById.get(row.parent_reply_id)
+        : undefined,
+      authorName: author
+        ? `${author.first_name} ${author.last_name}`
+        : "Verified Angelite",
+      handle: author?.handle ?? formatEmailToHandle(row.author_email),
+      avatarUrl: author?.avatar_url ?? "/images/accountant.svg",
+      text: row.text,
+      likes: replyLikeSet?.size ?? 0,
+      likedByMe: normalizedViewer
+        ? Boolean(replyLikeSet?.has(normalizedViewer))
+        : false,
+      createdAt: formatRelativeTime(row.created_at),
+    });
+    repliesByPost.set(row.post_id, list);
+  });
+
+  return postRows.map((row) => {
+    const author = profileMap.get(row.author_email);
+    const college: HauCollege = author?.college ?? "SOC";
+    const isAnon = Boolean(row.is_anonymous);
+    const likeSet = likesByPost.get(row.id);
+    const repostSet = repostsByPost.get(row.id);
+
+    return {
+      id: row.id,
+      kind: row.kind,
+      category: row.category,
+      isAnonymous: isAnon,
+      authorName: isAnon
+        ? "Anonymous Angelite"
+        : author
+          ? `${author.first_name} ${author.last_name}`
+          : "Verified Angelite",
+      authorHandle: isAnon
+        ? `@anon-${college.toLowerCase()}`
+        : author?.handle ?? formatEmailToHandle(row.author_email),
+      authorCollege: college,
+      authorAvatar: author?.avatar_url ?? "/images/accountant.svg",
+      content: row.content,
+      campusSpot: row.campus_spot ?? undefined,
+      moodTag: row.mood_tag ?? undefined,
+      hashtags:
+        Array.isArray(row.hashtags) && row.hashtags.length > 0
+          ? row.hashtags
+          : undefined,
+      imageGradient: row.image_gradient ?? undefined,
+      imageLabel: row.image_label ?? undefined,
+      likes: (row.seed_likes ?? 0) + (likeSet?.size ?? 0),
+      likedByMe: normalizedViewer ? Boolean(likeSet?.has(normalizedViewer)) : false,
+      reposts: (row.seed_reposts ?? 0) + (repostSet?.size ?? 0),
+      repostedByMe: normalizedViewer
+        ? Boolean(repostSet?.has(normalizedViewer))
+        : false,
+      bookmarked: bookmarkedPosts.has(row.id),
+      replies: repliesByPost.get(row.id) ?? [],
+      createdAt: formatRelativeTime(row.created_at),
+    };
+  });
+}
+
+export async function createFeedPost(
+  authorEmail: string,
+  input: {
+    kind?: PostKind;
+    category?: FreedomWallCategory;
+    isAnonymous?: boolean;
+    content: string;
+    campusSpot?: string;
+    moodTag?: string;
+    hashtags?: string[];
+    imageGradient?: string;
+    imageLabel?: string;
+    authorSnapshot?: Partial<UserProfile>;
+  }
+): Promise<FeedPost> {
+  const normalized = authorEmail.trim().toLowerCase();
+  const profile = await ensureProfileExists(normalized, input.authorSnapshot);
+  const isAnon = Boolean(input.isAnonymous);
+  const kind: PostKind = input.kind ?? "feed";
+  const category: FreedomWallCategory = input.category ?? "lifestyle";
+  const cleanHashtags = extractPostHashtags({
+    content: input.content,
+    hashtags: input.hashtags,
+    moodTag: undefined,
+  }).slice(0, 5);
+  const effectiveMoodTag = input.moodTag ?? cleanHashtags[0] ?? undefined;
+
+  const supabase = getSupabaseAdmin();
+  if (!supabase) {
+    const fallbackPost: FeedPost = {
+      id: `post-${Date.now()}`,
+      kind,
+      category,
+      isAnonymous: isAnon,
+      authorName: isAnon
+        ? "Anonymous Angelite"
+        : `${profile.firstName} ${profile.lastName}`,
+      authorHandle: isAnon
+        ? `@anon-${profile.college.toLowerCase()}`
+        : profile.handle,
+      authorCollege: profile.college,
+      authorAvatar: profile.avatarUrl,
+      content: input.content,
+      campusSpot: input.campusSpot,
+      moodTag: effectiveMoodTag,
+      hashtags: cleanHashtags.length > 0 ? cleanHashtags : undefined,
+      imageGradient: input.imageGradient,
+      imageLabel: input.imageLabel,
+      likes: 0,
+      likedByMe: false,
+      reposts: 0,
+      repostedByMe: false,
+      bookmarked: false,
+      replies: [],
+      createdAt: "Just now",
+    };
+    return addPost(fallbackPost);
+  }
+
+  const { data, error } = await supabase
+    .from("posts")
+    .insert({
+      author_email: normalized,
+      kind,
+      category,
+      is_anonymous: isAnon,
+      content: input.content,
+      campus_spot: input.campusSpot ?? null,
+      mood_tag: effectiveMoodTag ?? null,
+      hashtags: cleanHashtags,
+      image_gradient: input.imageGradient ?? null,
+      image_label: input.imageLabel ?? null,
+      seed_likes: 0,
+      seed_reposts: 0,
+    })
+    .select("*")
+    .single<PostRow>();
+
+  if (error || !data) {
+    throw new Error(
+      `Failed to create post: ${error?.message ?? "No data returned"}`
+    );
+  }
+
+  return {
+    id: data.id,
+    kind: data.kind,
+    category: data.category,
+    isAnonymous: isAnon,
+    authorName: isAnon
+      ? "Anonymous Angelite"
+      : `${profile.firstName} ${profile.lastName}`,
+    authorHandle: isAnon
+      ? `@anon-${profile.college.toLowerCase()}`
+      : profile.handle,
+    authorCollege: profile.college,
+    authorAvatar: profile.avatarUrl,
+    content: data.content,
+    campusSpot: data.campus_spot ?? undefined,
+    moodTag: data.mood_tag ?? undefined,
+    hashtags:
+      Array.isArray(data.hashtags) && data.hashtags.length > 0
+        ? data.hashtags
+        : cleanHashtags.length > 0
+          ? cleanHashtags
+          : undefined,
+    imageGradient: data.image_gradient ?? undefined,
+    imageLabel: data.image_label ?? undefined,
+    likes: 0,
+    likedByMe: false,
+    reposts: 0,
+    repostedByMe: false,
+    bookmarked: false,
+    replies: [],
+    createdAt: formatRelativeTime(data.created_at),
+  };
+}
+
+export async function togglePostLike(
+  postId: string,
+  userEmail: string
+): Promise<{ liked: boolean; likes: number }> {
+  const normalized = userEmail.trim().toLowerCase();
+  const supabase = getSupabaseAdmin();
+
+  if (!supabase) {
+    const post = runtimePosts.find((p) => p.id === postId);
+    const set = fallbackLikes.get(postId) ?? new Set<string>();
+    const existed = set.has(normalized);
+    if (existed) {
+      set.delete(normalized);
+    } else {
+      set.add(normalized);
+    }
+    fallbackLikes.set(postId, set);
+    return { liked: !existed, likes: (post?.likes ?? 0) + set.size };
+  }
+
+  await ensureProfileExists(normalized);
+
+  const { data: postRow, error: postError } = await supabase
+    .from("posts")
+    .select("id, seed_likes")
+    .eq("id", postId)
+    .maybeSingle<{ id: string; seed_likes: number | null }>();
+
+  if (postError) {
+    throw new Error(`Failed to load post: ${postError.message}`);
+  }
+  if (!postRow) {
+    throw new Error("Post not found.");
+  }
+
+  const { data: existing, error: checkError } = await supabase
+    .from("post_likes")
+    .select("post_id")
+    .eq("post_id", postId)
+    .eq("user_email", normalized)
+    .maybeSingle();
+
+  if (checkError) {
+    throw new Error(`Failed to check like: ${checkError.message}`);
+  }
+
+  let liked = false;
+  if (existing) {
+    const { error: deleteError } = await supabase
+      .from("post_likes")
+      .delete()
+      .eq("post_id", postId)
+      .eq("user_email", normalized);
+    if (deleteError) {
+      throw new Error(`Failed to remove like: ${deleteError.message}`);
+    }
+    liked = false;
+  } else {
+    const { error: insertError } = await supabase
+      .from("post_likes")
+      .insert({ post_id: postId, user_email: normalized });
+    if (insertError) {
+      throw new Error(`Failed to add like: ${insertError.message}`);
+    }
+    liked = true;
+  }
+
+  const { count, error: countError } = await supabase
+    .from("post_likes")
+    .select("*", { count: "exact", head: true })
+    .eq("post_id", postId);
+
+  if (countError) {
+    throw new Error(`Failed to count likes: ${countError.message}`);
+  }
+
+  return {
+    liked,
+    likes: (postRow.seed_likes ?? 0) + (count ?? 0),
+  };
+}
+
+export async function togglePostRepost(
+  postId: string,
+  userEmail: string
+): Promise<{ reposted: boolean; reposts: number }> {
+  const normalized = userEmail.trim().toLowerCase();
+  const supabase = getSupabaseAdmin();
+
+  if (!supabase) {
+    const post = runtimePosts.find((p) => p.id === postId);
+    const set = fallbackReposts.get(postId) ?? new Set<string>();
+    const existed = set.has(normalized);
+    if (existed) {
+      set.delete(normalized);
+    } else {
+      set.add(normalized);
+    }
+    fallbackReposts.set(postId, set);
+    return { reposted: !existed, reposts: (post?.reposts ?? 0) + set.size };
+  }
+
+  await ensureProfileExists(normalized);
+
+  const { data: postRow, error: postError } = await supabase
+    .from("posts")
+    .select("id, seed_reposts")
+    .eq("id", postId)
+    .maybeSingle<{ id: string; seed_reposts: number | null }>();
+
+  if (postError) {
+    throw new Error(`Failed to load post: ${postError.message}`);
+  }
+  if (!postRow) {
+    throw new Error("Post not found.");
+  }
+
+  const { data: existing, error: checkError } = await supabase
+    .from("post_reposts")
+    .select("post_id")
+    .eq("post_id", postId)
+    .eq("user_email", normalized)
+    .maybeSingle();
+
+  if (checkError) {
+    throw new Error(`Failed to check repost: ${checkError.message}`);
+  }
+
+  let reposted = false;
+  if (existing) {
+    const { error: deleteError } = await supabase
+      .from("post_reposts")
+      .delete()
+      .eq("post_id", postId)
+      .eq("user_email", normalized);
+    if (deleteError) {
+      throw new Error(`Failed to remove repost: ${deleteError.message}`);
+    }
+    reposted = false;
+  } else {
+    const { error: insertError } = await supabase
+      .from("post_reposts")
+      .insert({ post_id: postId, user_email: normalized });
+    if (insertError) {
+      throw new Error(`Failed to add repost: ${insertError.message}`);
+    }
+    reposted = true;
+  }
+
+  const { count, error: countError } = await supabase
+    .from("post_reposts")
+    .select("*", { count: "exact", head: true })
+    .eq("post_id", postId);
+
+  if (countError) {
+    throw new Error(`Failed to count reposts: ${countError.message}`);
+  }
+
+  return {
+    reposted,
+    reposts: (postRow.seed_reposts ?? 0) + (count ?? 0),
+  };
+}
+
+export async function togglePostBookmark(
+  postId: string,
+  userEmail: string
+): Promise<{ bookmarked: boolean }> {
+  const normalized = userEmail.trim().toLowerCase();
+  const supabase = getSupabaseAdmin();
+
+  if (!supabase) {
+    const set = fallbackBookmarks.get(postId) ?? new Set<string>();
+    const existed = set.has(normalized);
+    if (existed) {
+      set.delete(normalized);
+    } else {
+      set.add(normalized);
+    }
+    fallbackBookmarks.set(postId, set);
+    return { bookmarked: !existed };
+  }
+
+  await ensureProfileExists(normalized);
+
+  const { data: existing, error: checkError } = await supabase
+    .from("post_bookmarks")
+    .select("post_id")
+    .eq("post_id", postId)
+    .eq("user_email", normalized)
+    .maybeSingle();
+
+  if (checkError) {
+    throw new Error(`Failed to check bookmark: ${checkError.message}`);
+  }
+
+  if (existing) {
+    const { error: deleteError } = await supabase
+      .from("post_bookmarks")
+      .delete()
+      .eq("post_id", postId)
+      .eq("user_email", normalized);
+    if (deleteError) {
+      throw new Error(`Failed to remove bookmark: ${deleteError.message}`);
+    }
+    return { bookmarked: false };
+  }
+
+  const { error: insertError } = await supabase
+    .from("post_bookmarks")
+    .insert({ post_id: postId, user_email: normalized });
+  if (insertError) {
+    throw new Error(`Failed to add bookmark: ${insertError.message}`);
+  }
+
+  return { bookmarked: true };
+}
+
+export async function createPostReply(
+  postId: string,
+  authorEmail: string,
+  text: string,
+  options?: {
+    parentReplyId?: string;
+    replyToHandle?: string;
+    authorSnapshot?: Partial<UserProfile>;
+  }
+): Promise<PostReply> {
+  const normalized = authorEmail.trim().toLowerCase();
+  const profile = await ensureProfileExists(normalized, options?.authorSnapshot);
+  const supabase = getSupabaseAdmin();
+
+  if (!supabase) {
+    const reply: PostReply = {
+      id: `rep-${Date.now()}`,
+      parentReplyId: options?.parentReplyId,
+      replyToHandle: options?.replyToHandle,
+      authorName: `${profile.firstName} ${profile.lastName}`,
+      handle: profile.handle,
+      avatarUrl: profile.avatarUrl,
+      text,
+      likes: 0,
+      likedByMe: false,
+      createdAt: "Just now",
+    };
+    const post = runtimePosts.find((p) => p.id === postId);
+    if (post) {
+      post.replies.push(reply);
+    }
+    return reply;
+  }
+
+  const validParentId =
+    options?.parentReplyId && UUID_REGEX.test(options.parentReplyId)
+      ? options.parentReplyId
+      : null;
+
+  let resolvedReplyToHandle = options?.replyToHandle;
+  if (validParentId && !resolvedReplyToHandle) {
+    const { data: parentRow } = await supabase
+      .from("post_replies")
+      .select("author_email")
+      .eq("id", validParentId)
+      .maybeSingle<{ author_email: string }>();
+    if (parentRow?.author_email) {
+      resolvedReplyToHandle = formatEmailToHandle(parentRow.author_email);
+    }
+  }
+
+  const { data, error } = await supabase
+    .from("post_replies")
+    .insert({
+      post_id: postId,
+      parent_reply_id: validParentId,
+      author_email: normalized,
+      text,
+    })
+    .select("*")
+    .single<ReplyRow>();
+
+  if (error || !data) {
+    throw new Error(
+      `Failed to add reply: ${error?.message ?? "No data returned"}`
+    );
+  }
+
+  return {
+    id: data.id,
+    parentReplyId: data.parent_reply_id ?? undefined,
+    replyToHandle: data.parent_reply_id ? resolvedReplyToHandle : undefined,
+    authorName: `${profile.firstName} ${profile.lastName}`,
+    handle: profile.handle,
+    avatarUrl: profile.avatarUrl,
+    text: data.text,
+    likes: 0,
+    likedByMe: false,
+    createdAt: formatRelativeTime(data.created_at),
+  };
+}
+
+export async function toggleReplyLike(
+  replyId: string,
+  userEmail: string
+): Promise<{ liked: boolean; likes: number }> {
+  const normalized = userEmail.trim().toLowerCase();
+  const supabase = getSupabaseAdmin();
+
+  if (!supabase) {
+    let baseLikes = 0;
+    for (const post of runtimePosts) {
+      const found = post.replies.find((r) => r.id === replyId);
+      if (found) {
+        baseLikes = found.likes ?? 0;
+        break;
+      }
+    }
+    const set = fallbackReplyLikes.get(replyId) ?? new Set<string>();
+    const existed = set.has(normalized);
+    if (existed) {
+      set.delete(normalized);
+    } else {
+      set.add(normalized);
+    }
+    fallbackReplyLikes.set(replyId, set);
+    return { liked: !existed, likes: baseLikes + set.size };
+  }
+
+  await ensureProfileExists(normalized);
+
+  const { data: replyRow, error: replyError } = await supabase
+    .from("post_replies")
+    .select("id")
+    .eq("id", replyId)
+    .maybeSingle<{ id: string }>();
+
+  if (replyError) {
+    throw new Error(`Failed to load comment: ${replyError.message}`);
+  }
+  if (!replyRow) {
+    throw new Error("Comment not found.");
+  }
+
+  const { data: existing, error: checkError } = await supabase
+    .from("post_reply_likes")
+    .select("reply_id")
+    .eq("reply_id", replyId)
+    .eq("user_email", normalized)
+    .maybeSingle();
+
+  if (checkError) {
+    throw new Error(`Failed to check comment like: ${checkError.message}`);
+  }
+
+  let liked = false;
+  if (existing) {
+    const { error: deleteError } = await supabase
+      .from("post_reply_likes")
+      .delete()
+      .eq("reply_id", replyId)
+      .eq("user_email", normalized);
+    if (deleteError) {
+      throw new Error(`Failed to remove comment like: ${deleteError.message}`);
+    }
+    liked = false;
+  } else {
+    const { error: insertError } = await supabase
+      .from("post_reply_likes")
+      .insert({ reply_id: replyId, user_email: normalized });
+    if (insertError) {
+      throw new Error(`Failed to add comment like: ${insertError.message}`);
+    }
+    liked = true;
+  }
+
+  const { count, error: countError } = await supabase
+    .from("post_reply_likes")
+    .select("*", { count: "exact", head: true })
+    .eq("reply_id", replyId);
+
+  if (countError) {
+    throw new Error(`Failed to count comment likes: ${countError.message}`);
+  }
+
+  return {
+    liked,
+    likes: count ?? 0,
+  };
+}
+
+export async function listActiveStories(): Promise<StoryItem[]> {
+  const supabase = getSupabaseAdmin();
+
+  if (!supabase) {
+    return fallbackStories.map((story) => ({
+      ...story,
+      reactionCount: fallbackStoryReactions.get(story.id) ?? 0,
+    }));
+  }
+
+  const nowIso = new Date().toISOString();
+  const { data: storyRows, error: storyError } = await supabase
+    .from("stories")
+    .select("*")
+    .gt("expires_at", nowIso)
+    .order("created_at", { ascending: false })
+    .limit(40)
+    .returns<StoryRow[]>();
+
+  if (storyError) {
+    throw new Error(`Failed to fetch stories: ${storyError.message}`);
+  }
+  if (!storyRows || storyRows.length === 0) {
+    return [];
+  }
+
+  const storyIds = storyRows.map((s) => s.id);
+  const emails = Array.from(new Set(storyRows.map((s) => s.author_email)));
+  const profileMap = new Map<string, ProfileRow>();
+
+  const [profilesRes, reactionsRes] = await Promise.all([
+    emails.length > 0
+      ? supabase
+          .from("profiles")
+          .select("*")
+          .in("email", emails)
+          .returns<ProfileRow[]>()
+      : Promise.resolve({ data: [] as ProfileRow[], error: null }),
+    supabase
+      .from("story_reactions")
+      .select("story_id")
+      .in("story_id", storyIds)
+      .returns<Array<{ story_id: string }>>(),
+  ]);
+
+  if (profilesRes.error) {
+    throw new Error(
+      `Failed to fetch story authors: ${profilesRes.error.message}`
+    );
+  }
+  if (reactionsRes.error) {
+    throw new Error(
+      `Failed to fetch story reactions: ${reactionsRes.error.message}`
+    );
+  }
+
+  (profilesRes.data ?? []).forEach((prof) => {
+    profileMap.set(prof.email, prof);
+  });
+
+  const reactionCountMap = new Map<string, number>();
+  (reactionsRes.data ?? []).forEach((r) => {
+    reactionCountMap.set(
+      r.story_id,
+      (reactionCountMap.get(r.story_id) ?? 0) + 1
+    );
+  });
+
+  return storyRows.map((row) => {
+    const author = profileMap.get(row.author_email);
+    return {
+      id: row.id,
+      authorId: author?.id ?? row.author_email,
+      authorName: author
+        ? `${author.first_name} ${author.last_name}`
+        : "Verified Angelite",
+      handle: author?.handle ?? formatEmailToHandle(row.author_email),
+      college: author?.college ?? "SOC",
+      avatarUrl: author?.avatar_url ?? "/images/accountant.svg",
+      mediaGradient: row.media_gradient,
+      mediaUrl: row.media_url ?? undefined,
+      caption: row.caption,
+      campusSpot: row.campus_spot,
+      postedAt: formatRelativeTime(row.created_at),
+      seen: false,
+      reactionCount: reactionCountMap.get(row.id) ?? 0,
+    };
+  });
+}
+
+export async function createStory(
+  authorEmail: string,
+  input: {
+    caption: string;
+    campusSpot: string;
+    mediaGradient: string;
+    mediaUrl?: string;
+    authorSnapshot?: Partial<UserProfile>;
+  }
+): Promise<StoryItem> {
+  const normalized = authorEmail.trim().toLowerCase();
+  const profile = await ensureProfileExists(normalized, input.authorSnapshot);
+  const supabase = getSupabaseAdmin();
+
+  if (!supabase) {
+    const story: StoryItem = {
+      id: `st-${Date.now()}`,
+      authorId: profile.id,
+      authorName: `${profile.firstName} ${profile.lastName}`,
+      handle: profile.handle,
+      college: profile.college,
+      avatarUrl: profile.avatarUrl,
+      mediaGradient: input.mediaGradient,
+      mediaUrl: input.mediaUrl,
+      caption: input.caption,
+      campusSpot: input.campusSpot,
+      postedAt: "Just now",
+      seen: false,
+      reactionCount: 0,
+    };
+    fallbackStories.unshift(story);
+    return story;
+  }
+
+  const { data, error } = await supabase
+    .from("stories")
+    .insert({
+      author_email: normalized,
+      media_gradient: input.mediaGradient,
+      media_url: input.mediaUrl ?? null,
+      caption: input.caption,
+      campus_spot: input.campusSpot,
+    })
+    .select("*")
+    .single<StoryRow>();
+
+  if (error || !data) {
+    throw new Error(
+      `Failed to create story: ${error?.message ?? "No data returned"}`
+    );
+  }
+
+  return {
+    id: data.id,
+    authorId: profile.id,
+    authorName: `${profile.firstName} ${profile.lastName}`,
+    handle: profile.handle,
+    college: profile.college,
+    avatarUrl: profile.avatarUrl,
+    mediaGradient: data.media_gradient,
+    mediaUrl: data.media_url ?? undefined,
+    caption: data.caption,
+    campusSpot: data.campus_spot,
+    postedAt: formatRelativeTime(data.created_at),
+    seen: false,
+    reactionCount: 0,
+  };
+}
+
+export async function addStoryReaction(
+  storyId: string,
+  userEmail: string,
+  reactionType: "heart" | "flame" | "coffee" | "star" | "cheer"
+): Promise<{ reactionCount: number }> {
+  const normalized = userEmail.trim().toLowerCase();
+  const supabase = getSupabaseAdmin();
+
+  if (!supabase) {
+    const next = (fallbackStoryReactions.get(storyId) ?? 0) + 1;
+    fallbackStoryReactions.set(storyId, next);
+    return { reactionCount: next };
+  }
+
+  await ensureProfileExists(normalized);
+
+  const { error: insertError } = await supabase
+    .from("story_reactions")
+    .insert({
+      story_id: storyId,
+      user_email: normalized,
+      reaction_type: reactionType,
+    });
+
+  if (insertError) {
+    throw new Error(`Failed to add story reaction: ${insertError.message}`);
+  }
+
+  const { count, error: countError } = await supabase
+    .from("story_reactions")
+    .select("*", { count: "exact", head: true })
+    .eq("story_id", storyId);
+
+  if (countError) {
+    throw new Error(`Failed to count story reactions: ${countError.message}`);
+  }
+
+  return { reactionCount: count ?? 0 };
+}
+
+const AVATAR_EXT_MAP: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/webp": "webp",
+  "image/gif": "gif",
+};
+
+export async function uploadAvatarToStorage(
+  userEmail: string,
+  bytes: Uint8Array,
+  contentType: string
+): Promise<string | null> {
+  const supabase = getSupabaseAdmin();
+  if (!supabase) return null;
+
+  const ext = AVATAR_EXT_MAP[contentType];
+  if (!ext) {
+    throw new Error("Unsupported avatar image format.");
+  }
+
+  const safeKey = userEmail
+    .trim()
+    .toLowerCase()
+    .split("@")[0]
+    .replace(/[^a-z0-9_-]/g, "_");
+  const objectPath = `${safeKey || "angelite"}/avatar-${Date.now()}.${ext}`;
+
+  const { error: uploadError } = await supabase.storage
+    .from("avatars")
+    .upload(objectPath, bytes, {
+      contentType,
+      upsert: true,
+    });
+
+  if (uploadError) {
+    throw new Error(`Failed to upload avatar: ${uploadError.message}`);
+  }
+
+  const { data } = supabase.storage.from("avatars").getPublicUrl(objectPath);
+  return data.publicUrl;
+}
+
+export async function uploadStoryPhotoToStorage(
+  userEmail: string,
+  bytes: Uint8Array,
+  contentType: string
+): Promise<string | null> {
+  const supabase = getSupabaseAdmin();
+  if (!supabase) return null;
+
+  const ext = AVATAR_EXT_MAP[contentType];
+  if (!ext) {
+    throw new Error("Unsupported story image format.");
+  }
+
+  const safeKey = userEmail
+    .trim()
+    .toLowerCase()
+    .split("@")[0]
+    .replace(/[^a-z0-9_-]/g, "_");
+  const objectPath = `${safeKey || "angelite"}/story-${Date.now()}.${ext}`;
+
+  const { error: uploadError } = await supabase.storage
+    .from("stories")
+    .upload(objectPath, bytes, {
+      contentType,
+      upsert: false,
+    });
+
+  if (uploadError) {
+    throw new Error(`Failed to upload story photo: ${uploadError.message}`);
+  }
+
+  const { data } = supabase.storage.from("stories").getPublicUrl(objectPath);
+  return data.publicUrl;
+}
+
+export async function getProfileActivity(
+  viewerEmail: string
+): Promise<ProfileActivityPayload> {
+  const normalized = viewerEmail.trim().toLowerCase();
+  const profile = await ensureProfileExists(normalized);
+  const allPosts = await listFeedPosts(normalized);
+  const supabase = getSupabaseAdmin();
+
+  if (!supabase) {
+    const handleLower = profile.handle.toLowerCase();
+    const myPosts = allPosts.filter(
+      (post) => post.authorHandle.toLowerCase() === handleLower
+    );
+    const reposts = allPosts.filter((post) => Boolean(post.repostedByMe));
+
+    const replies: ProfileReplyItem[] = [];
+    for (const post of allPosts) {
+      for (const reply of post.replies) {
+        if (reply.handle.toLowerCase() === handleLower) {
+          replies.push({
+            id: reply.id,
+            postId: post.id,
+            postAuthorName: post.isAnonymous
+              ? "Anonymous Angelite"
+              : post.authorName,
+            postExcerpt: post.content,
+            replyToHandle: reply.replyToHandle,
+            text: reply.text,
+            likes: reply.likes,
+            createdAt: reply.createdAt,
+          });
+        }
+      }
+    }
+
+    const photos: ProfilePhotoItem[] = [];
+    for (const story of fallbackStories) {
+      if (story.handle.toLowerCase() === handleLower) {
+        photos.push({
+          id: `story-${story.id}`,
+          source: "story",
+          mediaUrl: story.mediaUrl,
+          gradient: story.mediaGradient,
+          caption: story.caption,
+          campusSpot: story.campusSpot,
+          createdAt: story.postedAt,
+        });
+      }
+    }
+    for (const post of myPosts) {
+      if (post.kind === "snap" || post.imageGradient) {
+        photos.push({
+          id: `post-${post.id}`,
+          source: "post",
+          gradient: post.imageGradient ?? "from-[#7B1113] via-rose-800 to-amber-700",
+          caption: post.content,
+          campusSpot: post.campusSpot,
+          createdAt: post.createdAt,
+        });
+      }
+    }
+
+    const followingSet = fallbackFollows.get(normalized) ?? new Set<string>();
+    const seedSummaries: ProfileConnectionSummary[] = SEED_TAP_STUDENTS.map(
+      (stu) => {
+        const stuEmail = `${stu.handle.replace(/^@/, "")}@student.hau.edu.ph`.toLowerCase();
+        const stuFollows = fallbackFollows.get(stuEmail);
+        return {
+          email: stuEmail,
+          firstName: stu.firstName,
+          lastName: stu.lastName,
+          handle: stu.handle,
+          college: stu.college,
+          course: stu.course,
+          avatarUrl: stu.avatarUrl,
+          isFollowing: followingSet.has(stuEmail),
+          followsYou: Boolean(stuFollows?.has(normalized)),
+        };
+      }
+    );
+
+    const followers = seedSummaries.filter((s) => s.followsYou);
+    const following = seedSummaries.filter((s) => s.isFollowing);
+    const suggestedStudents = seedSummaries.filter((s) => !s.isFollowing);
+
+    return {
+      profile,
+      stats: {
+        postsCount: myPosts.length,
+        followersCount: followers.length,
+        followingCount: following.length,
+      },
+      posts: myPosts,
+      photos,
+      reposts,
+      replies,
+      followers,
+      following,
+      suggestedStudents,
+    };
+  }
+
+  const [
+    myPostIdsRes,
+    myRepliesRes,
+    myStoriesRes,
+    followsRes,
+    profilesRes,
+  ] = await Promise.all([
+    supabase
+      .from("posts")
+      .select("id")
+      .eq("author_email", normalized)
+      .order("created_at", { ascending: false })
+      .limit(100)
+      .returns<Array<{ id: string }>>(),
+    supabase
+      .from("post_replies")
+      .select("*")
+      .eq("author_email", normalized)
+      .order("created_at", { ascending: false })
+      .limit(100)
+      .returns<ReplyRow[]>(),
+    supabase
+      .from("stories")
+      .select("*")
+      .eq("author_email", normalized)
+      .order("created_at", { ascending: false })
+      .limit(50)
+      .returns<StoryRow[]>(),
+    supabase
+      .from("profile_follows")
+      .select("follower_email, following_email")
+      .or(`follower_email.eq.${normalized},following_email.eq.${normalized}`)
+      .returns<Array<{ follower_email: string; following_email: string }>>(),
+    supabase
+      .from("profiles")
+      .select("*")
+      .limit(50)
+      .returns<ProfileRow[]>(),
+  ]);
+
+  if (myPostIdsRes.error) {
+    throw new Error(
+      `Failed to load authored posts: ${myPostIdsRes.error.message}`
+    );
+  }
+  if (myRepliesRes.error) {
+    throw new Error(
+      `Failed to load user replies: ${myRepliesRes.error.message}`
+    );
+  }
+  if (myStoriesRes.error) {
+    throw new Error(
+      `Failed to load user stories: ${myStoriesRes.error.message}`
+    );
+  }
+  if (followsRes.error) {
+    throw new Error(
+      `Failed to load follow relationships: ${followsRes.error.message}`
+    );
+  }
+  if (profilesRes.error) {
+    throw new Error(
+      `Failed to load student profiles: ${profilesRes.error.message}`
+    );
+  }
+
+  const myPostIdSet = new Set((myPostIdsRes.data ?? []).map((row) => row.id));
+  const myPosts = allPosts.filter((post) => myPostIdSet.has(post.id));
+  const reposts = allPosts.filter((post) => Boolean(post.repostedByMe));
+
+  const postById = new Map<string, FeedPost>();
+  allPosts.forEach((post) => postById.set(post.id, post));
+
+  const myReplyRows = myRepliesRes.data ?? [];
+  const replyLikeCounts = new Map<string, number>();
+  if (myReplyRows.length > 0) {
+    const myReplyIds = myReplyRows.map((row) => row.id);
+    const { data: replyLikesData, error: replyLikesErr } = await supabase
+      .from("post_reply_likes")
+      .select("reply_id")
+      .in("reply_id", myReplyIds)
+      .returns<Array<{ reply_id: string }>>();
+
+    if (replyLikesErr) {
+      throw new Error(
+        `Failed to count reply likes: ${replyLikesErr.message}`
+      );
+    }
+
+    (replyLikesData ?? []).forEach((row) => {
+      replyLikeCounts.set(
+        row.reply_id,
+        (replyLikeCounts.get(row.reply_id) ?? 0) + 1
+      );
+    });
+  }
+
+  const replies: ProfileReplyItem[] = myReplyRows.map((row) => {
+    const parentPost = postById.get(row.post_id);
+    const matchingReply = parentPost?.replies.find((r) => r.id === row.id);
+    return {
+      id: row.id,
+      postId: row.post_id,
+      postAuthorName: parentPost
+        ? parentPost.isAnonymous
+          ? "Anonymous Angelite"
+          : parentPost.authorName
+        : "HAUmeyt Post",
+      postExcerpt: parentPost?.content ?? "Campus discussion post",
+      replyToHandle: matchingReply?.replyToHandle,
+      text: row.text,
+      likes: replyLikeCounts.get(row.id) ?? 0,
+      createdAt: formatRelativeTime(row.created_at),
+    };
+  });
+
+  const photos: ProfilePhotoItem[] = [];
+  (myStoriesRes.data ?? []).forEach((story) => {
+    if (story.media_url || story.media_gradient) {
+      photos.push({
+        id: `story-${story.id}`,
+        source: "story",
+        mediaUrl: story.media_url ?? undefined,
+        gradient: story.media_gradient,
+        caption: story.caption,
+        campusSpot: story.campus_spot,
+        createdAt: formatRelativeTime(story.created_at),
+      });
+    }
+  });
+  myPosts.forEach((post) => {
+    if (post.kind === "snap" || post.imageGradient) {
+      photos.push({
+        id: `post-${post.id}`,
+        source: "post",
+        gradient:
+          post.imageGradient ?? "from-[#7B1113] via-rose-800 to-amber-700",
+        caption: post.content,
+        campusSpot: post.campusSpot,
+        createdAt: post.createdAt,
+      });
+    }
+  });
+
+  const followerSet = new Set<string>();
+  const followingSet = new Set<string>();
+  (followsRes.data ?? []).forEach((row) => {
+    if (row.following_email === normalized) {
+      followerSet.add(row.follower_email);
+    }
+    if (row.follower_email === normalized) {
+      followingSet.add(row.following_email);
+    }
+  });
+
+  const otherProfiles = (profilesRes.data ?? [])
+    .filter((row) => row.email !== normalized)
+    .map(
+      (row): ProfileConnectionSummary => ({
+        email: row.email,
+        firstName: row.first_name,
+        lastName: row.last_name,
+        handle: row.handle,
+        college: row.college,
+        course: row.course,
+        avatarUrl: row.avatar_url,
+        isFollowing: followingSet.has(row.email),
+        followsYou: followerSet.has(row.email),
+      })
+    );
+
+  const followers = otherProfiles.filter((item) => item.followsYou);
+  const following = otherProfiles.filter((item) => item.isFollowing);
+  const suggestedStudents = otherProfiles
+    .filter((item) => !item.isFollowing)
+    .slice(0, 15);
+
+  return {
+    profile,
+    stats: {
+      postsCount: myPosts.length,
+      followersCount: followerSet.size,
+      followingCount: followingSet.size,
+    },
+    posts: myPosts,
+    photos,
+    reposts,
+    replies,
+    followers,
+    following,
+    suggestedStudents,
+  };
+}
+
+export async function toggleProfileFollow(
+  followerEmail: string,
+  targetEmail: string
+): Promise<{
+  following: boolean;
+  followersCount: number;
+  followingCount: number;
+}> {
+  const normalizedFollower = followerEmail.trim().toLowerCase();
+  const normalizedTarget = targetEmail.trim().toLowerCase();
+
+  if (!normalizedFollower || !normalizedTarget || normalizedFollower === normalizedTarget) {
+    throw new Error("You cannot follow yourself.");
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (!supabase) {
+    const existingSet =
+      fallbackFollows.get(normalizedFollower) ?? new Set<string>();
+    let following: boolean;
+    if (existingSet.has(normalizedTarget)) {
+      existingSet.delete(normalizedTarget);
+      following = false;
+    } else {
+      existingSet.add(normalizedTarget);
+      following = true;
+    }
+    fallbackFollows.set(normalizedFollower, existingSet);
+
+    let followersCount = 0;
+    fallbackFollows.forEach((set) => {
+      if (set.has(normalizedFollower)) followersCount += 1;
+    });
+
+    return {
+      following,
+      followersCount,
+      followingCount: existingSet.size,
+    };
+  }
+
+  await ensureProfileExists(normalizedFollower);
+  const targetProfile = await getProfileByEmail(normalizedTarget);
+  if (!targetProfile) {
+    throw new Error("Student profile not found.");
+  }
+
+  const { data: existingRow, error: lookupError } = await supabase
+    .from("profile_follows")
+    .select("follower_email")
+    .eq("follower_email", normalizedFollower)
+    .eq("following_email", normalizedTarget)
+    .maybeSingle();
+
+  if (lookupError) {
+    throw new Error(`Failed to check follow state: ${lookupError.message}`);
+  }
+
+  let following: boolean;
+  if (existingRow) {
+    const { error: deleteError } = await supabase
+      .from("profile_follows")
+      .delete()
+      .eq("follower_email", normalizedFollower)
+      .eq("following_email", normalizedTarget);
+
+    if (deleteError) {
+      throw new Error(`Failed to unfollow student: ${deleteError.message}`);
+    }
+    following = false;
+  } else {
+    const { error: insertError } = await supabase
+      .from("profile_follows")
+      .insert({
+        follower_email: normalizedFollower,
+        following_email: normalizedTarget,
+      });
+
+    if (insertError) {
+      throw new Error(`Failed to follow student: ${insertError.message}`);
+    }
+    following = true;
+  }
+
+  const [followersCountRes, followingCountRes] = await Promise.all([
+    supabase
+      .from("profile_follows")
+      .select("*", { count: "exact", head: true })
+      .eq("following_email", normalizedFollower),
+    supabase
+      .from("profile_follows")
+      .select("*", { count: "exact", head: true })
+      .eq("follower_email", normalizedFollower),
+  ]);
+
+  if (followersCountRes.error || followingCountRes.error) {
+    throw new Error("Failed to recount follow metrics.");
+  }
+
+  return {
+    following,
+    followersCount: followersCountRes.count ?? 0,
+    followingCount: followingCountRes.count ?? 0,
+  };
+}
+
+export async function listShareRecipientsAndThreads(
+  viewerEmail: string
+): Promise<{ recipients: ShareRecipient[]; threads: ChatThread[] }> {
+  const normalized = viewerEmail.trim().toLowerCase();
+  const supabase = getSupabaseAdmin();
+
+  if (!supabase) {
+    const recipients: ShareRecipient[] = SEED_TAP_STUDENTS.map((stu) => ({
+      email: `${stu.handle.replace(/^@/, "")}@student.hau.edu.ph`.toLowerCase(),
+      firstName: stu.firstName,
+      lastName: stu.lastName,
+      handle: stu.handle,
+      college: stu.college,
+      avatarUrl: stu.avatarUrl,
+    }));
+
+    const recipientByEmail = new Map<string, ShareRecipient>();
+    recipients.forEach((r) => recipientByEmail.set(r.email, r));
+
+    const postById = new Map<string, FeedPost>();
+    runtimePosts.forEach((p) => postById.set(p.id, p));
+
+    const grouped = new Map<string, ChatMessage[]>();
+    const lastTimestamp = new Map<string, string>();
+
+    fallbackDirectMessages.forEach((msg) => {
+      if (msg.senderEmail !== normalized && msg.recipientEmail !== normalized) {
+        return;
+      }
+      const otherEmail =
+        msg.senderEmail === normalized ? msg.recipientEmail : msg.senderEmail;
+      const other = recipientByEmail.get(otherEmail);
+      const sharedPost = msg.sharedPostId ? postById.get(msg.sharedPostId) : undefined;
+      const attachment: ChatAttachment | undefined = sharedPost
+        ? {
+            id: `att-shared-${msg.id}`,
+            type: "shared-post",
+            name: "Shared HAUmeyt Post",
+            sharedPost: {
+              postId: sharedPost.id,
+              authorName: sharedPost.authorName,
+              authorHandle: sharedPost.authorHandle,
+              authorCollege: sharedPost.authorCollege,
+              isAnonymous: sharedPost.isAnonymous,
+              content: sharedPost.content,
+              campusSpot: sharedPost.campusSpot,
+            },
+          }
+        : undefined;
+
+      const chatMsg: ChatMessage = {
+        id: msg.id,
+        senderId: msg.senderEmail === normalized ? "me" : (other?.handle ?? otherEmail),
+        text: msg.body,
+        sentAt: formatRelativeTime(msg.createdAt),
+        attachment,
+      };
+      const existing = grouped.get(otherEmail) ?? [];
+      existing.push(chatMsg);
+      grouped.set(otherEmail, existing);
+      lastTimestamp.set(otherEmail, msg.createdAt);
+    });
+
+    const threads: ChatThread[] = [];
+    grouped.forEach((messages, otherEmail) => {
+      const other = recipientByEmail.get(otherEmail);
+      const latest = messages[messages.length - 1];
+      threads.push({
+        id: `dm-${otherEmail}`,
+        participantName: other
+          ? `${other.firstName} ${other.lastName}`
+          : otherEmail.split("@")[0] || "Angelite",
+        participantHandle: other?.handle ?? formatEmailToHandle(otherEmail),
+        participantCollege: other?.college ?? "SOC",
+        participantAvatar: other?.avatarUrl ?? "/images/accountant.svg",
+        online: true,
+        lastMessagePreview:
+          latest?.text ||
+          (latest?.attachment?.sharedPost
+            ? `Shared a post from ${latest.attachment.sharedPost.isAnonymous ? "Anonymous Angelite" : latest.attachment.sharedPost.authorName}`
+            : "Shared a HAUmeyt post"),
+        lastActive: formatRelativeTime(
+          lastTimestamp.get(otherEmail) ?? new Date().toISOString()
+        ),
+        unreadCount: 0,
+        messages,
+      });
+    });
+
+    return { recipients, threads };
+  }
+
+  const [profilesRes, messagesRes, allPosts] = await Promise.all([
+    supabase
+      .from("profiles")
+      .select("*")
+      .neq("email", normalized)
+      .order("first_name", { ascending: true })
+      .limit(50)
+      .returns<ProfileRow[]>(),
+    supabase
+      .from("direct_messages")
+      .select("*")
+      .or(`sender_email.eq.${normalized},recipient_email.eq.${normalized}`)
+      .order("created_at", { ascending: true })
+      .limit(200)
+      .returns<DirectMessageRow[]>(),
+    listFeedPosts(normalized),
+  ]);
+
+  if (profilesRes.error) {
+    throw new Error(`Failed to fetch classmates: ${profilesRes.error.message}`);
+  }
+  if (messagesRes.error) {
+    throw new Error(`Failed to load direct messages: ${messagesRes.error.message}`);
+  }
+
+  const profileByEmail = new Map<string, ProfileRow>();
+  const recipients: ShareRecipient[] = (profilesRes.data ?? []).map((row) => {
+    profileByEmail.set(row.email, row);
+    return {
+      email: row.email,
+      firstName: row.first_name,
+      lastName: row.last_name,
+      handle: row.handle,
+      college: row.college,
+      avatarUrl: row.avatar_url,
+    };
+  });
+
+  const postById = new Map<string, FeedPost>();
+  allPosts.forEach((p) => postById.set(p.id, p));
+
+  const grouped = new Map<string, { messages: ChatMessage[]; lastIso: string }>();
+  (messagesRes.data ?? []).forEach((row) => {
+    const otherEmail =
+      row.sender_email === normalized ? row.recipient_email : row.sender_email;
+    const other = profileByEmail.get(otherEmail);
+    const sharedPost = row.shared_post_id
+      ? postById.get(row.shared_post_id)
+      : undefined;
+
+    const attachment: ChatAttachment | undefined = sharedPost
+      ? {
+          id: `att-shared-${row.id}`,
+          type: "shared-post",
+          name: "Shared HAUmeyt Post",
+          sharedPost: {
+            postId: sharedPost.id,
+            authorName: sharedPost.authorName,
+            authorHandle: sharedPost.authorHandle,
+            authorCollege: sharedPost.authorCollege,
+            isAnonymous: sharedPost.isAnonymous,
+            content: sharedPost.content,
+            campusSpot: sharedPost.campusSpot,
+          },
+        }
+      : undefined;
+
+    const chatMessage: ChatMessage = {
+      id: row.id,
+      senderId:
+        row.sender_email === normalized ? "me" : (other?.id ?? otherEmail),
+      text: row.body,
+      sentAt: formatRelativeTime(row.created_at),
+      attachment,
+    };
+
+    const bucket = grouped.get(otherEmail) ?? {
+      messages: [],
+      lastIso: row.created_at,
+    };
+    bucket.messages.push(chatMessage);
+    bucket.lastIso = row.created_at;
+    grouped.set(otherEmail, bucket);
+  });
+
+  const threads: ChatThread[] = Array.from(grouped.entries())
+    .sort((a, b) => b[1].lastIso.localeCompare(a[1].lastIso))
+    .map(([otherEmail, bucket]) => {
+      const other = profileByEmail.get(otherEmail);
+      const latest = bucket.messages[bucket.messages.length - 1];
+      return {
+        id: `dm-${otherEmail}`,
+        participantName: other
+          ? `${other.first_name} ${other.last_name}`
+          : otherEmail.split("@")[0] || "Angelite",
+        participantHandle: other?.handle ?? formatEmailToHandle(otherEmail),
+        participantCollege: other?.college ?? "SOC",
+        participantAvatar: other?.avatar_url ?? "/images/accountant.svg",
+        online: true,
+        lastMessagePreview:
+          latest?.text ||
+          (latest?.attachment?.sharedPost
+            ? `Shared a post from ${latest.attachment.sharedPost.isAnonymous ? "Anonymous Angelite" : latest.attachment.sharedPost.authorName}`
+            : "Shared a HAUmeyt post"),
+        lastActive: formatRelativeTime(bucket.lastIso),
+        unreadCount: 0,
+        messages: bucket.messages,
+      };
+    });
+
+  return { recipients, threads };
+}
+
+export async function sharePostToDirectMessage(
+  senderEmail: string,
+  input: {
+    recipientEmail: string;
+    postId: string;
+    note?: string;
+  }
+): Promise<{ messageId: string }> {
+  const normalizedSender = senderEmail.trim().toLowerCase();
+  const normalizedRecipient = input.recipientEmail.trim().toLowerCase();
+  const body = (input.note ?? "").trim().slice(0, 280);
+  const postId = input.postId.trim();
+
+  if (
+    !normalizedSender ||
+    !normalizedRecipient ||
+    normalizedSender === normalizedRecipient
+  ) {
+    throw new Error("Choose a different HAU classmate to share with.");
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (!supabase) {
+    const id = `dm-msg-${Date.now()}-${fallbackDirectMessages.length + 1}`;
+    fallbackDirectMessages.push({
+      id,
+      senderEmail: normalizedSender,
+      recipientEmail: normalizedRecipient,
+      body,
+      sharedPostId: postId || null,
+      createdAt: new Date().toISOString(),
+    });
+    return { messageId: id };
+  }
+
+  await ensureProfileExists(normalizedSender);
+  const recipientProfile = await getProfileByEmail(normalizedRecipient);
+  if (!recipientProfile) {
+    throw new Error("Recipient classmate profile not found.");
+  }
+
+  const validPostUuid = UUID_REGEX.test(postId) ? postId : null;
+  const { data, error } = await supabase
+    .from("direct_messages")
+    .insert({
+      sender_email: normalizedSender,
+      recipient_email: normalizedRecipient,
+      body,
+      shared_post_id: validPostUuid,
+    })
+    .select("id")
+    .single<{ id: string }>();
+
+  if (error || !data) {
+    throw new Error(
+      `Failed to share post to chat: ${error?.message ?? "No data returned"}`
+    );
+  }
+
+  return { messageId: data.id };
+}
+
+// ============================================================================
+// Server-Side In-Memory OTP Challenge Store (Single-use, 5-minute TTL)
+// ============================================================================
+
+export interface OtpChallengeRecord {
+  email: string;
+  codeHash: string;
+  expiresAt: number;
+  createdAt: number;
+  attempts: number;
+}
+
+const globalForOtp = globalThis as unknown as {
+  __haumeytOtpStore?: Map<string, OtpChallengeRecord>;
+};
+
+const otpStore =
+  globalForOtp.__haumeytOtpStore ?? new Map<string, OtpChallengeRecord>();
+
+if (!globalForOtp.__haumeytOtpStore) {
+  globalForOtp.__haumeytOtpStore = otpStore;
+}
+
+export function storeOtpChallenge(
+  email: string,
+  codeHash: string,
+  ttlMs = 5 * 60 * 1000
+): OtpChallengeRecord {
+  const now = Date.now();
+  const normalized = email.trim().toLowerCase();
+  const record: OtpChallengeRecord = {
+    email: normalized,
+    codeHash,
+    expiresAt: now + ttlMs,
+    createdAt: now,
+    attempts: 0,
+  };
+  otpStore.set(normalized, record);
+  return record;
+}
+
+export function getOtpChallenge(email: string): OtpChallengeRecord | null {
+  return otpStore.get(email.trim().toLowerCase()) ?? null;
+}
+
+export function incrementOtpAttempts(email: string): number {
+  const normalized = email.trim().toLowerCase();
+  const existing = otpStore.get(normalized);
+  if (!existing) return 0;
+  existing.attempts += 1;
+  otpStore.set(normalized, existing);
+  return existing.attempts;
+}
+
+export function deleteOtpChallenge(email: string): void {
+  otpStore.delete(email.trim().toLowerCase());
+}

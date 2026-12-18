@@ -1,0 +1,278 @@
+"use client";
+
+import { useSyncExternalStore } from "react";
+import Link from "next/link";
+import Image from "next/image";
+import { usePathname, useRouter } from "next/navigation";
+import { motion, useReducedMotion } from "framer-motion";
+import {
+  Calendar,
+  Home,
+  IdCard,
+  LogOut,
+  MessageCircle,
+  Music2,
+  User,
+} from "lucide-react";
+import { MobileNavBarCanvas } from "@/components/MobileNavBarCanvas";
+import { DEMO_USER_PROFILE } from "@/lib/db";
+import {
+  clearStoredSession,
+  cn,
+  getStoredProfile,
+  playAsmrSfx,
+  subscribeStoredProfile,
+} from "@/lib/utils";
+
+const NAV_ITEMS = [
+  { href: "/", label: "Feed", icon: Home },
+  { href: "/tap-id", label: "Tap ID", icon: IdCard },
+  { href: "/music", label: "Music Twin", icon: Music2 },
+  { href: "/messages", label: "Messages", icon: MessageCircle },
+  { href: "/campus", label: "Campus", icon: Calendar },
+] as const;
+
+const MOBILE_NAV_ITEMS = [
+  ...NAV_ITEMS,
+  { href: "/profile", label: "Profile", icon: User },
+] as const;
+
+export function Navbar() {
+  const pathname = usePathname();
+  const router = useRouter();
+  const prefersReducedMotion = useReducedMotion();
+
+  const storedProfile = useSyncExternalStore(
+    subscribeStoredProfile,
+    getStoredProfile,
+    () => null
+  );
+
+  const isAuthFlow =
+    pathname?.startsWith("/login") || pathname?.startsWith("/onboarding");
+
+  if (isAuthFlow) {
+    return null;
+  }
+
+  const profile = storedProfile ?? DEMO_USER_PROFILE;
+  const isProfileRoute = Boolean(pathname?.startsWith("/profile"));
+  const mobileActiveIndex = MOBILE_NAV_ITEMS.findIndex((item) =>
+    item.href === "/" ? pathname === "/" : pathname?.startsWith(item.href)
+  );
+
+  return (
+    <>
+      {/* Desktop Left Rail (X / IG inspired) */}
+      <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col justify-between border-r border-zinc-200/75 bg-white/78 px-4 py-6 backdrop-blur-md md:flex">
+        <div className="space-y-6">
+          <Link
+            href="/"
+            onClick={() => playAsmrSfx("click")}
+            className="flex items-center gap-3 px-2"
+          >
+            <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#7B1113] text-sm font-bold tracking-tight text-white shadow-sm">
+              H
+            </span>
+            <div>
+              <span className="block text-base font-bold tracking-tight text-zinc-950">
+                HAUmeyt
+              </span>
+              <span className="block text-[11px] font-medium text-zinc-600">
+                Holy Angel University
+              </span>
+            </div>
+          </Link>
+
+          <nav aria-label="Primary navigation" className="space-y-1">
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active =
+                item.href === "/"
+                  ? pathname === "/"
+                  : pathname?.startsWith(item.href);
+
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  aria-current={active ? "page" : undefined}
+                  onClick={() => playAsmrSfx("tap")}
+                  className={cn(
+                    "relative flex min-h-[44px] items-center gap-3.5 rounded-2xl px-3.5 py-2.5 text-sm font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]",
+                    active
+                      ? "text-zinc-950"
+                      : "text-zinc-600 hover:bg-zinc-100/80 hover:text-zinc-950"
+                  )}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="desktop-nav-pill"
+                      transition={{ type: "spring", stiffness: 420, damping: 32 }}
+                      className="absolute inset-0 -z-10 rounded-2xl bg-zinc-100"
+                    />
+                  )}
+                  <Icon
+                    aria-hidden="true"
+                    className={cn(
+                      "h-5 w-5",
+                      active ? "text-[#7B1113]" : "text-zinc-600"
+                    )}
+                    strokeWidth={1.5}
+                  />
+                  <span>{item.label}</span>
+                </Link>
+              );
+            })}
+          </nav>
+        </div>
+
+        <div className="space-y-2 border-t border-zinc-100 pt-4">
+          <Link
+            href="/profile"
+            aria-current={isProfileRoute ? "page" : undefined}
+            onClick={() => playAsmrSfx("click")}
+            aria-label={`Open profile for ${profile.firstName} ${profile.lastName}`}
+            className={cn(
+              "flex min-h-[44px] cursor-pointer items-center gap-3 rounded-2xl border p-2.5 transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]",
+              isProfileRoute
+                ? "border-[#7B1113]/35 bg-[#7B1113]/6"
+                : "border-zinc-200 bg-white hover:border-zinc-300"
+            )}
+          >
+            <Image
+              src={profile.avatarUrl}
+              alt={`${profile.firstName} avatar`}
+              width={36}
+              height={36}
+              unoptimized
+              className="h-9 w-9 rounded-full object-cover"
+            />
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-xs font-semibold text-zinc-950">
+                {profile.firstName} {profile.lastName}
+              </p>
+              <p className="truncate text-xs text-zinc-700">
+                {profile.college} · View profile
+              </p>
+            </div>
+            <User
+              aria-hidden="true"
+              className={cn(
+                "h-4 w-4",
+                isProfileRoute ? "text-[#7B1113]" : "text-zinc-600"
+              )}
+              strokeWidth={1.5}
+            />
+          </Link>
+
+          <button
+            type="button"
+            onClick={async () => {
+              playAsmrSfx("click");
+              try {
+                await fetch("/api/auth/session", { method: "DELETE" });
+              } catch {
+                // Clear local session regardless of network errors.
+              }
+              clearStoredSession();
+              router.replace("/login");
+            }}
+            className="flex min-h-[44px] w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium text-zinc-700 transition hover:bg-rose-50 hover:text-[#7B1113] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+          >
+            <LogOut aria-hidden="true" className="h-4 w-4" strokeWidth={1.5} />
+            <span>Sign Out</span>
+          </button>
+        </div>
+      </aside>
+
+      {/* Mobile Top Header */}
+      <header className="sticky top-0 z-30 flex h-14 items-center border-b border-zinc-200/75 bg-white/78 px-4 backdrop-blur-md md:hidden">
+        <Link
+          href="/"
+          onClick={() => playAsmrSfx("click")}
+          className="inline-flex min-h-[44px] cursor-pointer items-center text-lg font-bold tracking-tight text-zinc-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+        >
+          HAUmeyt
+        </Link>
+      </header>
+
+      {/* Mobile Floating Curved Bottom Navigation Bar with Three.js Notch Transition */}
+      <div className="pointer-events-none fixed inset-x-0 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-30 flex justify-center px-3 md:hidden">
+        <nav
+          aria-label="Mobile navigation"
+          className="pointer-events-auto relative h-[78px] w-full max-w-[440px] drop-shadow-[0_10px_22px_rgba(15,15,19,0.18)]"
+        >
+          <MobileNavBarCanvas
+            activeIndex={mobileActiveIndex}
+            itemCount={MOBILE_NAV_ITEMS.length}
+            horizontalPaddingPx={14}
+          />
+          <div className="relative z-10 grid h-full grid-cols-6 px-[14px]">
+            {MOBILE_NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active =
+                item.href === "/"
+                  ? pathname === "/"
+                  : pathname?.startsWith(item.href);
+              const isProfileTab = item.href === "/profile";
+
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  aria-current={active ? "page" : undefined}
+                  aria-label={item.label}
+                  title={item.label}
+                  onClick={() => playAsmrSfx("tap")}
+                  className="flex min-h-[48px] cursor-pointer items-center justify-center rounded-2xl pt-[18px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                >
+                  <motion.span
+                    initial={false}
+                    animate={{
+                      y: active ? -23 : 0,
+                      scale: active ? 1.05 : 1,
+                    }}
+                    transition={
+                      prefersReducedMotion
+                        ? { duration: 0 }
+                        : { type: "spring", stiffness: 260, damping: 24 }
+                    }
+                    className={cn(
+                      "flex h-11 w-11 items-center justify-center rounded-full transition-colors",
+                      active ? "text-white" : "text-zinc-200 hover:text-white"
+                    )}
+                  >
+                    {isProfileTab ? (
+                      <Image
+                        src={profile.avatarUrl}
+                        alt=""
+                        aria-hidden="true"
+                        width={26}
+                        height={26}
+                        unoptimized
+                        className={cn(
+                          "h-6.5 w-6.5 rounded-full object-cover transition",
+                          active
+                            ? "ring-2 ring-white"
+                            : "ring-1 ring-white/45"
+                        )}
+                      />
+                    ) : (
+                      <Icon
+                        aria-hidden="true"
+                        className="h-5 w-5 shrink-0"
+                        strokeWidth={1.5}
+                      />
+                    )}
+                  </motion.span>
+                  <span className="sr-only">{item.label}</span>
+                </Link>
+              );
+            })}
+          </div>
+        </nav>
+      </div>
+    </>
+  );
+}
