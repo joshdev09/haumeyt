@@ -315,20 +315,6 @@ export function TapIdExperience() {
     setScannerMode("camera");
   }, []);
 
-  const handleSwitchToNfc = useCallback(() => {
-    playAsmrSfx("click");
-    stopCameraStream();
-    setCameraStatus("idle");
-    setCameraRejection(null);
-    setCameraVerified(null);
-    setCameraErrorMessage(null);
-    setCameraProgress("");
-    setNfcTimedOut(false);
-    setNfcNeedsTap(false);
-    setNfcAttemptKey((prev) => prev + 1);
-    setScannerMode("nfc");
-  }, [stopCameraStream]);
-
   // Keyboard Escape handler for the NFC Exception Modal
   useEffect(() => {
     if (!activeNfcModal) return;
@@ -514,7 +500,6 @@ export function TapIdExperience() {
       setScannedRawTag(null);
       setCameraVerified(null);
       setMusicTwinOpen(false);
-      setScanState("scanning");
 
       try {
         const reader = new win.NDEFReader();
@@ -525,8 +510,10 @@ export function TapIdExperience() {
         };
 
         const onReading = async (event: WebNdefReadingEvent) => {
+          if (abortControllerRef.current !== controller) return;
           cleanupListeners();
           abortControllerRef.current = null;
+          controller.abort();
 
           const textPayload = decodeNdefText(event.message?.records ?? []);
           const serial = event.serialNumber?.trim() ?? "";
@@ -611,6 +598,7 @@ export function TapIdExperience() {
       };
 
       const onReadingError = () => {
+        if (abortControllerRef.current !== controller) return;
         cleanupListeners();
         abortControllerRef.current = null;
         setScanState("idle");
@@ -625,15 +613,24 @@ export function TapIdExperience() {
         once: true,
       });
 
+      // Attach listeners BEFORE scan() resolves so immediate tag reads are never missed
+      reader.addEventListener("reading", onReading);
+      reader.addEventListener("readingerror", onReadingError);
+
       await reader.scan({ signal: controller.signal });
-      if (controller.signal.aborted) {
+      if (
+        controller.signal.aborted ||
+        abortControllerRef.current !== controller
+      ) {
         cleanupListeners();
         return;
       }
 
-      reader.addEventListener("reading", onReading);
-      reader.addEventListener("readingerror", onReadingError);
+      setScanState("scanning");
     } catch (error) {
+      if (abortControllerRef.current !== controller) {
+        return;
+      }
       abortControllerRef.current = null;
       if (error instanceof DOMException && error.name === "AbortError") {
         return;
@@ -653,7 +650,24 @@ export function TapIdExperience() {
   [env.nfcSupported]
 );
 
-  // Auto-start NFC listening silently when entering the mobile NFC scanner
+  const handleSwitchToNfc = useCallback(() => {
+    playAsmrSfx("click");
+    stopCameraStream();
+    setCameraStatus("idle");
+    setCameraRejection(null);
+    setCameraVerified(null);
+    setCameraErrorMessage(null);
+    setCameraProgress("");
+    setNfcTimedOut(false);
+    setNfcNeedsTap(false);
+    setNfcAttemptKey((prev) => prev + 1);
+    setScannerMode("nfc");
+    if (env.nfcSupported) {
+      void startNfcScan();
+    }
+  }, [env.nfcSupported, startNfcScan, stopCameraStream]);
+
+  // Auto-start NFC listening silently via microtask to preserve transient user activation
   useEffect(() => {
     const isShowingResult =
       (scannerMode === "nfc" && scanState === "scanned") ||
@@ -670,10 +684,65 @@ export function TapIdExperience() {
       return;
     }
 
-    const timer = window.setTimeout(() => {
-      void startNfcScan({ silentGestureError: true });
-    }, 150);
-    return () => window.clearTimeout(timer);
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (!cancelled) {
+        void startNfcScan({ silentGestureError: true });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    env.hydrated,
+    env.isMobile,
+    env.nfcSupported,
+    scannerMode,
+    scanState,
+    cameraVerified,
+    nfcNeedsTap,
+    startNfcScan,
+  ]);
+
+  // If Chrome blocked silent auto-start (gesture required), activate NFC on the user's very next tap inside the panel
+  useEffect(() => {
+    const isShowingResult =
+      (scannerMode === "nfc" && scanState === "scanned") ||
+      Boolean(cameraVerified);
+    if (
+      !env.hydrated ||
+      !env.isMobile ||
+      !env.nfcSupported ||
+      scannerMode !== "nfc" ||
+      scanState !== "idle" ||
+      isShowingResult ||
+      !nfcNeedsTap
+    ) {
+      return;
+    }
+
+    const handleFirstGesture = (event: MouseEvent) => {
+      const target = event.target as Element | null;
+      if (!target) return;
+      if (
+        target.closest("#tab-camera") ||
+        target.closest("a[href]") ||
+        target.closest('[role="dialog"]') ||
+        target.closest("nav")
+      ) {
+        return;
+      }
+      const panel = target.closest("#tap-nfc-panel");
+      if (!panel) return;
+      void startNfcScan();
+    };
+
+    document.addEventListener("click", handleFirstGesture, { capture: true });
+    return () => {
+      document.removeEventListener("click", handleFirstGesture, {
+        capture: true,
+      });
+    };
   }, [
     env.hydrated,
     env.isMobile,
@@ -842,6 +911,8 @@ export function TapIdExperience() {
     if (scannerMode === "camera") {
       setCameraStatus("starting");
       setCameraRetryNonce((prev) => prev + 1);
+    } else if (env.nfcSupported) {
+      void startNfcScan();
     }
   }
 
@@ -1246,15 +1317,17 @@ export function TapIdExperience() {
                         : scanState === "scanning"
                           ? "Hold HAU ID near your phone"
                           : nfcNeedsTap
-                            ? "Tap scanner to start"
+                            ? "Tap scanner to activate NFC"
                             : "Tap HAU Student ID"}
                     </h2>
                     <p className="mx-auto mt-2 max-w-xs text-sm leading-relaxed text-zinc-700">
                       {lookingUpTag
                         ? "Looking up the linked Angelite profile for this ID."
-                        : nfcNeedsTap
-                          ? "Tap the scanner above, then hold your HAU ID behind your phone."
-                          : "Hold your physical HAU ID card against the back of your phone."}
+                        : scanState === "scanning"
+                          ? "Scanner is active. Hold your physical HAU ID against the back of your phone."
+                          : nfcNeedsTap
+                            ? "Tap anywhere on the scanner above, then hold your HAU ID behind your phone."
+                            : "Hold your physical HAU ID card against the back of your phone."}
                     </p>
                   </div>
 
