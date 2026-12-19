@@ -105,6 +105,8 @@ interface CreatePostModalProps {
   currentUser: UserProfile;
   editingPost?: FeedPost | null;
   onPostCreated: (post: FeedPost) => void;
+  onPostSynced?: (tempId: string, serverPost: FeedPost) => void;
+  onPostSyncFailed?: (tempId: string) => void;
   onPostUpdated?: (post: FeedPost) => void;
   onDraftChange: (draftPreview: string) => void;
   onAnnounce: (message: string) => void;
@@ -116,6 +118,8 @@ function CreatePostModalInner({
   currentUser,
   editingPost = null,
   onPostCreated,
+  onPostSynced,
+  onPostSyncFailed,
   onPostUpdated,
   onDraftChange,
   onAnnounce,
@@ -470,6 +474,7 @@ function CreatePostModalInner({
     }).slice(0, 5);
 
     if (isEditing && editingPost) {
+      const targetPostId = editingPost.id;
       const updatePayload = {
         content: trimmed,
         campusSpot: trimmedSpot ?? "",
@@ -482,50 +487,56 @@ function CreatePostModalInner({
           : null,
       };
 
-      let updatedPost: FeedPost | null = null;
-      try {
-        const res = await fetch(
-          `/api/posts/${encodeURIComponent(editingPost.id)}`,
-          {
-            method: "PATCH",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(updatePayload),
-          }
-        );
-        if (res.ok) {
-          const data = (await res.json()) as {
-            ok?: boolean;
-            post?: FeedPost;
-          };
-          if (data.ok && data.post) {
-            updatedPost = data.post;
-          }
-        }
-      } catch {
-        // Keep optimistic edit fallback below.
-      }
-
-      if (!updatedPost) {
-        updatedPost = {
-          ...editingPost,
-          content: trimmed,
-          campusSpot: trimmedSpot,
-          visibility,
-          hashtags: finalHashtags.length > 0 ? finalHashtags : undefined,
-          mediaUrl: mediaUrl ?? undefined,
-          mediaType: mediaUrl ? (mediaType ?? "image") : undefined,
-          imageGradient: shouldAttachCard ? gradient : undefined,
-          imageLabel: shouldAttachCard
-            ? cardLabel.trim() || defaultStampLabel
-            : undefined,
-        };
-      }
+      const optimisticUpdated: FeedPost = {
+        ...editingPost,
+        content: trimmed,
+        campusSpot: trimmedSpot,
+        visibility,
+        hashtags: finalHashtags.length > 0 ? finalHashtags : undefined,
+        mediaUrl: mediaUrl ?? undefined,
+        mediaType: mediaUrl ? (mediaType ?? "image") : undefined,
+        imageGradient: shouldAttachCard ? gradient : undefined,
+        imageLabel: shouldAttachCard
+          ? cardLabel.trim() || defaultStampLabel
+          : undefined,
+      };
 
       playAsmrSfx("select");
-      onPostUpdated?.(updatedPost);
+      onPostUpdated?.(optimisticUpdated);
       setIsSubmitting(false);
-      onAnnounce("Your post changes have been saved.");
+      onAnnounce("Saving your post changes...");
       onClose();
+
+      void (async () => {
+        try {
+          const res = await fetch(
+            `/api/posts/${encodeURIComponent(targetPostId)}`,
+            {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(updatePayload),
+            }
+          );
+          if (res.ok) {
+            const data = (await res.json()) as {
+              ok?: boolean;
+              post?: FeedPost;
+            };
+            if (data.ok && data.post) {
+              onPostUpdated?.(data.post);
+              onAnnounce("Your post changes have been saved.");
+            }
+          } else {
+            onAnnounce(
+              "Could not save post changes. Check your connection and try again."
+            );
+          }
+        } catch {
+          onAnnounce(
+            "Could not save post changes. Check your connection and try again."
+          );
+        }
+      })();
       return;
     }
 
@@ -552,59 +563,39 @@ function CreatePostModalInner({
       visibility,
     };
 
-    let createdPost: FeedPost | null = null;
-    try {
-      const response = await fetch("/api/posts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      if (response.ok) {
-        const data = (await response.json()) as {
-          ok?: boolean;
-          post?: FeedPost;
-        };
-        if (data.ok && data.post) {
-          createdPost = data.post;
-        }
-      }
-    } catch {
-      // Fallback optimistic post below.
-    }
+    const tempId = `post-temp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const optimisticPost: FeedPost = {
+      id: tempId,
+      kind: payload.kind,
+      category: payload.category,
+      isAnonymous: payload.isAnonymous,
+      authorName: payload.isAnonymous
+        ? "Anonymous Angelite"
+        : payload.authorName,
+      authorHandle: payload.isAnonymous
+        ? `@anon-${payload.authorCollege.toLowerCase()}`
+        : payload.authorHandle,
+      authorCollege: payload.authorCollege,
+      authorAvatar: payload.authorAvatar,
+      content: payload.content,
+      campusSpot: payload.campusSpot,
+      moodTag: payload.moodTag,
+      hashtags: finalHashtags.length > 0 ? finalHashtags : undefined,
+      mediaUrl: payload.mediaUrl,
+      mediaType: payload.mediaType,
+      imageGradient: payload.imageGradient,
+      imageLabel: payload.imageLabel,
+      visibility: payload.visibility,
+      authoredByMe: true,
+      likes: 0,
+      reposts: 0,
+      replies: [],
+      createdAt: "Just now",
+    };
 
-    if (!createdPost) {
-      createdPost = {
-        id: `post-${Date.now()}`,
-        kind: payload.kind,
-        category: payload.category,
-        isAnonymous: payload.isAnonymous,
-        authorName: payload.isAnonymous
-          ? "Anonymous Angelite"
-          : payload.authorName,
-        authorHandle: payload.isAnonymous
-          ? `@anon-${payload.authorCollege.toLowerCase()}`
-          : payload.authorHandle,
-        authorCollege: payload.authorCollege,
-        authorAvatar: payload.authorAvatar,
-        content: payload.content,
-        campusSpot: payload.campusSpot,
-        moodTag: payload.moodTag,
-        hashtags: finalHashtags.length > 0 ? finalHashtags : undefined,
-        mediaUrl: payload.mediaUrl,
-        mediaType: payload.mediaType,
-        imageGradient: payload.imageGradient,
-        imageLabel: payload.imageLabel,
-        visibility: payload.visibility,
-        authoredByMe: true,
-        likes: 0,
-        reposts: 0,
-        replies: [],
-        createdAt: "Just now",
-      };
-    }
-
+    // Publish optimistically so posting feels instant even on cellular data.
     playAsmrSfx("select");
-    onPostCreated(createdPost);
+    onPostCreated(optimisticPost);
     setContent("");
     setCardLabel("");
     setIncludeCard(false);
@@ -614,8 +605,43 @@ function CreatePostModalInner({
     clearMedia();
     onDraftChange("");
     setIsSubmitting(false);
-    onAnnounce("Your post has been shared to the HAUmeyt feed.");
+    onAnnounce("Sharing your post...");
     onClose();
+
+    void (async () => {
+      try {
+        const response = await fetch("/api/posts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (!response.ok) {
+          onPostSyncFailed?.(tempId);
+          onAnnounce(
+            "Could not publish post. Check your connection and try again."
+          );
+          return;
+        }
+        const data = (await response.json()) as {
+          ok?: boolean;
+          post?: FeedPost;
+        };
+        if (data.ok && data.post) {
+          onPostSynced?.(tempId, data.post);
+          onAnnounce("Your post has been shared to the HAUmeyt feed.");
+        } else {
+          onPostSyncFailed?.(tempId);
+          onAnnounce(
+            "Could not publish post. Check your connection and try again."
+          );
+        }
+      } catch {
+        onPostSyncFailed?.(tempId);
+        onAnnounce(
+          "Could not publish post. Check your connection and try again."
+        );
+      }
+    })();
   };
 
   return (

@@ -27,7 +27,85 @@ const EXT_TO_MIME: Record<string, string> = {
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 40 * 1024 * 1024;
-const SKIP_COMPRESSION_THRESHOLD_BYTES = 280 * 1024;
+
+export interface NetworkProfile {
+  isConstrained: boolean;
+  maxImageDimension: number;
+  imageQuality: number;
+  skipThresholdBytes: number;
+  captureDimension: number;
+  captureQuality: number;
+}
+
+interface NetworkInformationLike {
+  saveData?: boolean;
+  effectiveType?: string;
+  downlink?: number;
+}
+
+export function getNetworkProfile(): NetworkProfile {
+  const standard: NetworkProfile = {
+    isConstrained: false,
+    maxImageDimension: 1440,
+    imageQuality: 0.78,
+    skipThresholdBytes: 140 * 1024,
+    captureDimension: 1280,
+    captureQuality: 0.78,
+  };
+
+  if (typeof navigator === "undefined") {
+    return standard;
+  }
+
+  const nav = navigator as Navigator & {
+    connection?: NetworkInformationLike;
+    mozConnection?: NetworkInformationLike;
+    webkitConnection?: NetworkInformationLike;
+  };
+  const conn = nav.connection ?? nav.mozConnection ?? nav.webkitConnection;
+  if (!conn) {
+    return standard;
+  }
+
+  const eff = conn.effectiveType?.toLowerCase() ?? "";
+  const isSlowType = eff === "slow-2g" || eff === "2g" || eff === "3g";
+  const isLowDownlink =
+    typeof conn.downlink === "number" &&
+    conn.downlink > 0 &&
+    conn.downlink < 2.5;
+
+  if (conn.saveData === true || isSlowType || isLowDownlink) {
+    return {
+      isConstrained: true,
+      maxImageDimension: 1080,
+      imageQuality: 0.72,
+      skipThresholdBytes: 100 * 1024,
+      captureDimension: 1080,
+      captureQuality: 0.74,
+    };
+  }
+
+  return standard;
+}
+
+const SUPABASE_PUBLIC_STORAGE_REGEX =
+  /^https:\/\/[^/]+\.supabase\.co\/storage\/v1\/object\/public\//i;
+
+export function shouldUnoptimizeImage(src?: string | null): boolean {
+  if (!src) return true;
+  if (!SUPABASE_PUBLIC_STORAGE_REGEX.test(src)) return true;
+  const pathWithoutQuery = src.split("?")[0]?.toLowerCase() ?? "";
+  if (pathWithoutQuery.endsWith(".gif")) return true;
+  return false;
+}
+
+export function getOptimizedMediaSrc(
+  url: string,
+  width: 640 | 828 | 1080 = 1080
+): string {
+  if (shouldUnoptimizeImage(url)) return url;
+  return `/_next/image?url=${encodeURIComponent(url)}&w=${width}&q=75`;
+}
 
 export interface ResolvedMediaInfo {
   mimeType: string;
@@ -126,8 +204,8 @@ function canvasToBlob(
 
 export async function compressImageForUpload(
   file: File,
-  maxDimension = 1600,
-  quality = 0.82
+  maxDimension?: number,
+  quality?: number
 ): Promise<File> {
   const info = resolveMediaFileInfo(file);
   if (!info || info.mediaType !== "image") {
@@ -136,7 +214,10 @@ export async function compressImageForUpload(
   if (info.mimeType === "image/gif") {
     return file;
   }
-  if (file.size < SKIP_COMPRESSION_THRESHOLD_BYTES) {
+  const profile = getNetworkProfile();
+  const resolvedMaxDim = maxDimension ?? profile.maxImageDimension;
+  const resolvedQuality = quality ?? profile.imageQuality;
+  if (file.size < profile.skipThresholdBytes) {
     return file;
   }
   if (typeof document === "undefined") {
@@ -171,7 +252,7 @@ export async function compressImageForUpload(
     }
 
     const longestSide = Math.max(sourceWidth, sourceHeight);
-    const scale = longestSide > maxDimension ? maxDimension / longestSide : 1;
+    const scale = longestSide > resolvedMaxDim ? resolvedMaxDim / longestSide : 1;
     const targetWidth = Math.max(1, Math.round(sourceWidth * scale));
     const targetHeight = Math.max(1, Math.round(sourceHeight * scale));
 
@@ -192,12 +273,12 @@ export async function compressImageForUpload(
       ctx.drawImage(fallbackImg, 0, 0, targetWidth, targetHeight);
     }
 
-    let blob = await canvasToBlob(canvas, "image/webp", quality);
+    let blob = await canvasToBlob(canvas, "image/webp", resolvedQuality);
     let outMime = "image/webp";
     let outExt = "webp";
 
     if (!blob || blob.type !== "image/webp") {
-      blob = await canvasToBlob(canvas, "image/jpeg", quality);
+      blob = await canvasToBlob(canvas, "image/jpeg", resolvedQuality);
       outMime = "image/jpeg";
       outExt = "jpg";
     }
@@ -218,7 +299,7 @@ export async function compressImageForUpload(
   }
 }
 
-export function uploadFileToSignedUrl(
+function uploadOnceToSignedUrl(
   signedUrl: string,
   file: File,
   onProgress: (percent: number) => void,
@@ -232,6 +313,7 @@ export function uploadFileToSignedUrl(
 
     const xhr = new XMLHttpRequest();
     xhr.open("PUT", signedUrl, true);
+    xhr.timeout = 45000;
     xhr.setRequestHeader("x-upsert", "false");
 
     const onAbort = () => {
@@ -256,17 +338,30 @@ export function uploadFileToSignedUrl(
         onProgress(100);
         resolve();
       } else {
-        reject(
-          new Error(
-            "Could not upload media to storage. Please check your connection and retry."
-          )
-        );
+        const err = new Error(
+          "Could not upload media to storage. Please check your connection and retry."
+        ) as Error & { status?: number };
+        err.status = xhr.status;
+        reject(err);
       }
+    };
+
+    xhr.ontimeout = () => {
+      cleanup();
+      const err = new Error(
+        "Upload timed out on your connection. Please retry."
+      ) as Error & { retryable?: boolean };
+      err.retryable = true;
+      reject(err);
     };
 
     xhr.onerror = () => {
       cleanup();
-      reject(new Error("Network error while uploading media. Please retry."));
+      const err = new Error(
+        "Network error while uploading media. Please retry."
+      ) as Error & { retryable?: boolean };
+      err.retryable = true;
+      reject(err);
     };
 
     xhr.onabort = () => {
@@ -275,10 +370,53 @@ export function uploadFileToSignedUrl(
     };
 
     const formData = new FormData();
-    formData.append("cacheControl", "3600");
+    formData.append("cacheControl", "31536000");
     formData.append("", file);
     xhr.send(formData);
   });
+}
+
+function waitWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Upload cancelled.", "AbortError"));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException("Upload cancelled.", "AbortError"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+export async function uploadFileToSignedUrl(
+  signedUrl: string,
+  file: File,
+  onProgress: (percent: number) => void,
+  signal?: AbortSignal
+): Promise<void> {
+  try {
+    await uploadOnceToSignedUrl(signedUrl, file, onProgress, signal);
+  } catch (err) {
+    if (signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+      throw err;
+    }
+    const typedErr = err as Error & { status?: number; retryable?: boolean };
+    const shouldRetry =
+      typedErr.retryable === true ||
+      (typeof typedErr.status === "number" && typedErr.status >= 500);
+    if (!shouldRetry) {
+      throw err;
+    }
+    await waitWithAbort(800, signal);
+    onProgress(5);
+    await uploadOnceToSignedUrl(signedUrl, file, onProgress, signal);
+  }
 }
 
 export type MediaOrientation = "portrait" | "square" | "landscape";

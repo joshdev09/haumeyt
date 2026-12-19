@@ -18,6 +18,7 @@ import {
   EyeOff,
   Heart,
   IdCard,
+  Loader2,
   Lock,
   LogOut,
   MapPin,
@@ -44,6 +45,7 @@ import { SharePostModal } from "@/components/SharePostModal";
 import { buildDarkGlassGlow, useAvatarAccent } from "@/lib/avatarColor";
 import { HAU_COLLEGES, HAU_COURSES, INTEREST_OPTIONS } from "@/lib/constants";
 import { DEMO_USER_PROFILE } from "@/lib/db";
+import { shouldUnoptimizeImage } from "@/lib/mediaUtils";
 import {
   clearStoredSession,
   cn,
@@ -66,6 +68,32 @@ import type {
 type ProfileTab = "posts" | "photos" | "reposts" | "replies";
 type ConnectionsTab = "followers" | "following" | "discover";
 
+const PROFILE_ACTIVITY_CACHE_KEY = "haumeyt_profile_activity_v2";
+
+function readProfileActivityCache(): ProfileActivityPayload | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.sessionStorage.getItem(PROFILE_ACTIVITY_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as ProfileActivityPayload;
+    return parsed?.profile?.email ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeProfileActivityCache(payload: ProfileActivityPayload): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(
+      PROFILE_ACTIVITY_CACHE_KEY,
+      JSON.stringify(payload)
+    );
+  } catch {
+    // Ignore storage quota errors cleanly.
+  }
+}
+
 export function ProfileExperience() {
   const router = useRouter();
   const prefersReducedMotion = useReducedMotion();
@@ -87,6 +115,7 @@ export function ProfileExperience() {
   const [lightboxPhoto, setLightboxPhoto] = useState<ProfilePhotoItem | null>(
     null
   );
+  const [lightboxLoadedId, setLightboxLoadedId] = useState<string | null>(null);
 
   // Connections (Followers / Following / Discover) Modal state
   const [connectionsModalTab, setConnectionsModalTab] =
@@ -376,6 +405,7 @@ export function ProfileExperience() {
       if (res.ok && data.ok && data.activity) {
         setActivity(data.activity);
         saveStoredProfile(data.activity.profile);
+        writeProfileActivityCache(data.activity);
         setLoadError(null);
       } else {
         setLoadError(data.error ?? "Unable to load profile activity.");
@@ -391,6 +421,15 @@ export function ProfileExperience() {
     let cancelled = false;
 
     async function hydrateActivity() {
+      await Promise.resolve();
+      if (cancelled) return;
+
+      const cached = readProfileActivityCache();
+      if (cached) {
+        setActivity(cached);
+        setLoading(false);
+      }
+
       try {
         const res = await fetch("/api/profile/activity", { cache: "no-store" });
         const data = (await res.json()) as {
@@ -402,12 +441,13 @@ export function ProfileExperience() {
         if (res.ok && data.ok && data.activity) {
           setActivity(data.activity);
           saveStoredProfile(data.activity.profile);
+          writeProfileActivityCache(data.activity);
           setLoadError(null);
-        } else {
+        } else if (!cached) {
           setLoadError(data.error ?? "Unable to load profile activity.");
         }
       } catch {
-        if (!cancelled) {
+        if (!cancelled && !cached) {
           setLoadError("Network error while loading profile.");
         }
       } finally {
@@ -1134,10 +1174,10 @@ export function ProfileExperience() {
                         strokeWidth={1.5}
                       />
                       <p className="text-sm font-semibold text-zinc-900">
-                        No photos or campus snaps yet
+                        No photos yet
                       </p>
                       <p className="mt-1 text-xs text-zinc-600">
-                        Upload a photo in Campus Stories or create a Campus Snap post.
+                        Photos you share in your posts will appear here.
                       </p>
                     </div>
                   ) : (
@@ -1180,7 +1220,7 @@ export function ProfileExperience() {
                                   alt={photo.caption || "Campus story photo"}
                                   fill
                                   sizes="(max-width: 640px) 33vw, 220px"
-                                  unoptimized
+                                  unoptimized={shouldUnoptimizeImage(photo.mediaUrl)}
                                   className="object-cover transition duration-300 group-hover:scale-105"
                                 />
                               ) : null}
@@ -1946,26 +1986,31 @@ export function ProfileExperience() {
                   />
                 ) : lightboxPhoto.mediaUrl ? (
                   <>
+                    {lightboxLoadedId !== lightboxPhoto.id && (
+                      <div
+                        aria-hidden="true"
+                        className="absolute inset-0 flex items-center justify-center bg-black/20"
+                      >
+                        <Loader2
+                          className="h-7 w-7 animate-spin text-white/85"
+                          strokeWidth={1.5}
+                        />
+                      </div>
+                    )}
                     <Image
-                      src={lightboxPhoto.mediaUrl}
-                      alt=""
-                      aria-hidden="true"
-                      fill
-                      sizes="448px"
-                      unoptimized
-                      className="pointer-events-none scale-110 object-cover opacity-45 blur-2xl"
-                    />
-                    <div
-                      aria-hidden="true"
-                      className="pointer-events-none absolute inset-0 bg-black/25"
-                    />
-                    <Image
+                      key={lightboxPhoto.id}
                       src={lightboxPhoto.mediaUrl}
                       alt={lightboxPhoto.caption || "Campus photo preview"}
                       fill
-                      sizes="448px"
-                      unoptimized
-                      className="object-contain"
+                      sizes="(max-width: 640px) 92vw, 448px"
+                      unoptimized={shouldUnoptimizeImage(lightboxPhoto.mediaUrl)}
+                      onLoad={() => setLightboxLoadedId(lightboxPhoto.id)}
+                      className={cn(
+                        "object-contain transition-opacity duration-200",
+                        lightboxLoadedId === lightboxPhoto.id
+                          ? "opacity-100"
+                          : "opacity-0"
+                      )}
                     />
                   </>
                 ) : null}

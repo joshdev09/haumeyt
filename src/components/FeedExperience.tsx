@@ -29,7 +29,6 @@ import {
   EyeOff,
   Flame,
   Heart,
-  IdCard,
   MapPin,
   MessageCircle,
   Music2,
@@ -54,6 +53,7 @@ import {
 import { SharePostModal } from "@/components/SharePostModal";
 import { StoryComposerModal } from "@/components/StoryComposerModal";
 import { rankRandomizedFeedPosts } from "@/lib/feedAlgorithm";
+import { shouldUnoptimizeImage } from "@/lib/mediaUtils";
 import {
   DEMO_USER_PROFILE,
   SEED_CAMPUS_EVENTS,
@@ -589,10 +589,49 @@ export function FeedExperience() {
     };
   }, []);
 
-  // Hydrate server-side Supabase posts and active stories on mount
+  // Hydrate server-side Supabase posts and active stories on mount with SWR cache
   useEffect(() => {
+    const FEED_CACHE_KEY = "haumeyt_feed_cache_v1";
+    const STORIES_CACHE_KEY = "haumeyt_stories_cache_v1";
     let cancelled = false;
     async function loadFeedData() {
+      await Promise.resolve();
+      if (cancelled) return;
+
+      let hadCachedPosts = false;
+      try {
+        const cachedPostsRaw = window.sessionStorage.getItem(FEED_CACHE_KEY);
+        if (cachedPostsRaw) {
+          const cachedPosts = JSON.parse(cachedPostsRaw) as FeedPost[];
+          if (Array.isArray(cachedPosts) && cachedPosts.length > 0) {
+            hadCachedPosts = true;
+            setPosts(cachedPosts);
+            const cachedReposts: Record<string, boolean> = {};
+            cachedPosts.forEach((item) => {
+              if (item.repostedByMe) cachedReposts[item.id] = true;
+            });
+            setRepostedByMe(cachedReposts);
+            focusDeepLinkedPostRef.current(cachedPosts);
+          }
+        }
+        const cachedStoriesRaw = window.sessionStorage.getItem(STORIES_CACHE_KEY);
+        if (cachedStoriesRaw) {
+          const cachedStories = JSON.parse(cachedStoriesRaw) as StoryItem[];
+          if (Array.isArray(cachedStories) && cachedStories.length > 0) {
+            setStories(cachedStories);
+            const cachedReactions: Record<string, number> = {};
+            cachedStories.forEach((story) => {
+              if (typeof story.reactionCount === "number") {
+                cachedReactions[story.id] = story.reactionCount;
+              }
+            });
+            setStoryReactionCounts(cachedReactions);
+          }
+        }
+      } catch {
+        // Ignore sessionStorage parse/quota errors cleanly.
+      }
+
       try {
         const [postsRes, storiesRes] = await Promise.all([
           fetch("/api/posts", { cache: "no-store" }),
@@ -614,6 +653,14 @@ export function FeedExperience() {
             });
             setRepostedByMe(repostMap);
             focusDeepLinkedPostRef.current(data.posts);
+            try {
+              window.sessionStorage.setItem(
+                FEED_CACHE_KEY,
+                JSON.stringify(data.posts.slice(0, 50))
+              );
+            } catch {
+              // Ignore quota errors.
+            }
           }
         }
 
@@ -631,11 +678,19 @@ export function FeedExperience() {
               }
             });
             setStoryReactionCounts(reactionMap);
+            try {
+              window.sessionStorage.setItem(
+                STORIES_CACHE_KEY,
+                JSON.stringify(storyData.stories.slice(0, 30))
+              );
+            } catch {
+              // Ignore quota errors.
+            }
           }
         }
       } catch {
         // Randomize seeded posts cleanly on offline/network errors (post-mount only).
-        if (!cancelled) {
+        if (!cancelled && !hadCachedPosts) {
           const randomized = rankRandomizedFeedPosts(SEED_POSTS);
           setPosts(randomized);
           focusDeepLinkedPostRef.current(randomized);
@@ -1141,6 +1196,19 @@ export function FeedExperience() {
     },
     [activeTab]
   );
+
+  const handlePostSynced = useCallback(
+    (tempId: string, serverPost: FeedPost) => {
+      setPosts((prev) =>
+        prev.map((item) => (item.id === tempId ? serverPost : item))
+      );
+    },
+    []
+  );
+
+  const handlePostSyncFailed = useCallback((tempId: string) => {
+    setPosts((prev) => prev.filter((item) => item.id !== tempId));
+  }, []);
 
   const handleCloseComposer = useCallback(() => {
     setComposerOpen(false);
@@ -2613,12 +2681,14 @@ export function FeedExperience() {
           >
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-2.5">
-                <span
-                  aria-hidden="true"
-                  className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#7B1113] text-white shadow-xs"
-                >
-                  <IdCard className="h-5 w-5" strokeWidth={1.5} />
-                </span>
+                <Image
+                  src={currentUser.avatarUrl || DEMO_USER_PROFILE.avatarUrl}
+                  alt={`${currentUser.firstName} ${currentUser.lastName}`}
+                  width={40}
+                  height={40}
+                  unoptimized
+                  className="h-10 w-10 shrink-0 rounded-full object-cover ring-1 ring-zinc-200"
+                />
                 <div>
                   <h2 className="text-sm font-bold text-zinc-950">
                     Quick Tap ID
@@ -2976,7 +3046,7 @@ export function FeedExperience() {
                     aria-hidden="true"
                     fill
                     sizes="(max-width: 768px) 100vw, 448px"
-                    unoptimized
+                    unoptimized={shouldUnoptimizeImage(activeStory.mediaUrl)}
                     className="pointer-events-none scale-110 object-cover opacity-50 blur-2xl"
                   />
                   <div
@@ -2992,7 +3062,7 @@ export function FeedExperience() {
                     }
                     fill
                     sizes="(max-width: 768px) 100vw, 448px"
-                    unoptimized
+                    unoptimized={shouldUnoptimizeImage(activeStory.mediaUrl)}
                     className="pointer-events-none object-contain"
                   />
                   <div
@@ -3267,6 +3337,8 @@ export function FeedExperience() {
         onClose={handleCloseComposer}
         currentUser={currentUser}
         onPostCreated={handlePostCreated}
+        onPostSynced={handlePostSynced}
+        onPostSyncFailed={handlePostSyncFailed}
         onPostUpdated={handlePostUpdated}
         onDraftChange={setComposerDraftPreview}
         onAnnounce={setLiveAnnouncement}

@@ -26,7 +26,11 @@ import {
 } from "lucide-react";
 import { LocationPicker } from "@/components/LocationPicker";
 import { CAMPUS_SPOTS } from "@/lib/constants";
-import { compressImageForUpload } from "@/lib/mediaUtils";
+import {
+  compressImageForUpload,
+  getNetworkProfile,
+  uploadFileToSignedUrl,
+} from "@/lib/mediaUtils";
 import { cn, playAsmrSfx } from "@/lib/utils";
 import type { StoryItem, UserProfile } from "@/types";
 
@@ -76,7 +80,6 @@ const ALLOWED_IMAGE_TYPES = new Set([
 ]);
 
 const MAX_STORY_IMAGE_BYTES = 8 * 1024 * 1024;
-const MAX_CAPTURE_DIMENSION = 1600;
 
 let nextOptimisticStorySeq = 0;
 
@@ -146,6 +149,7 @@ function StoryComposerSession({
   const blobPreviewRef = useRef<string | null>(null);
   const flashTimerRef = useRef<number | null>(null);
   const uploadSeqRef = useRef(0);
+  const uploadAbortRef = useRef<AbortController | null>(null);
 
   const stopCameraStream = useCallback(() => {
     const stream = streamRef.current;
@@ -294,9 +298,10 @@ function StoryComposerSession({
     };
   }, [cameraAttempt, facingMode, mode, stopCameraStream]);
 
-  // Ensure blob URL and flash timer are released on unmount.
+  // Ensure blob URL, upload request, and flash timer are released on unmount.
   useEffect(() => {
     return () => {
+      uploadAbortRef.current?.abort();
       revokeBlobPreview();
       if (flashTimerRef.current !== null) {
         window.clearTimeout(flashTimerRef.current);
@@ -337,17 +342,67 @@ function StoryComposerSession({
     async (file: File) => {
       uploadSeqRef.current += 1;
       const seq = uploadSeqRef.current;
+      uploadAbortRef.current?.abort();
+      const controller = new AbortController();
+      uploadAbortRef.current = controller;
+
       setPhotoError(null);
       setUploadedPhotoUrl(null);
       setPhotoUploading(true);
 
       try {
         const optimizedFile = await compressImageForUpload(file);
+        if (uploadSeqRef.current !== seq || controller.signal.aborted) return;
+
+        // 1. Fast path: request a signed URL and PUT directly to Supabase Storage.
+        const signRes = await fetch("/api/stories/upload", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            contentType: optimizedFile.type || file.type,
+            size: optimizedFile.size,
+          }),
+        });
+        const signData = (await signRes.json()) as {
+          ok?: boolean;
+          signedUrl?: string;
+          publicUrl?: string;
+          fallbackAllowed?: boolean;
+          error?: string;
+        };
+
+        if (uploadSeqRef.current !== seq || controller.signal.aborted) return;
+
+        if (
+          signRes.ok &&
+          signData.ok &&
+          signData.signedUrl &&
+          signData.publicUrl
+        ) {
+          await uploadFileToSignedUrl(
+            signData.signedUrl,
+            optimizedFile,
+            () => {},
+            controller.signal
+          );
+          if (uploadSeqRef.current !== seq || controller.signal.aborted) return;
+          setUploadedPhotoUrl(signData.publicUrl);
+          return;
+        }
+
+        if (signData.fallbackAllowed) {
+          readFileAsFallbackDataUrl(optimizedFile, seq);
+          return;
+        }
+
+        // 2. Fallback: multipart upload through Next.js route if signed upload isn't available.
         const formData = new FormData();
         formData.append("file", optimizedFile);
 
         const res = await fetch("/api/stories/upload", {
           method: "POST",
+          signal: controller.signal,
           body: formData,
         });
         const data = (await res.json()) as {
@@ -357,7 +412,7 @@ function StoryComposerSession({
           error?: string;
         };
 
-        if (uploadSeqRef.current !== seq) return;
+        if (uploadSeqRef.current !== seq || controller.signal.aborted) return;
 
         if (res.ok && data.ok && data.url) {
           setUploadedPhotoUrl(data.url);
@@ -370,10 +425,18 @@ function StoryComposerSession({
         }
 
         setPhotoError(data.error ?? "Unable to upload story photo.");
-      } catch {
-        if (uploadSeqRef.current !== seq) return;
+      } catch (err) {
+        if (
+          uploadSeqRef.current !== seq ||
+          (err instanceof DOMException && err.name === "AbortError")
+        ) {
+          return;
+        }
         readFileAsFallbackDataUrl(file, seq);
       } finally {
+        if (uploadAbortRef.current === controller) {
+          uploadAbortRef.current = null;
+        }
         if (uploadSeqRef.current === seq) {
           setPhotoUploading(false);
         }
@@ -391,6 +454,8 @@ function StoryComposerSession({
   const handleReturnToCamera = useCallback(() => {
     playAsmrSfx("tap");
     uploadSeqRef.current += 1;
+    uploadAbortRef.current?.abort();
+    uploadAbortRef.current = null;
     revokeBlobPreview();
     setPhotoPreviewUrl(null);
     setUploadedPhotoUrl(null);
@@ -437,9 +502,10 @@ function StoryComposerSession({
       }, 150);
     }
 
+    const netProfile = getNetworkProfile();
     const scale = Math.min(
       1,
-      MAX_CAPTURE_DIMENSION / Math.max(srcWidth, srcHeight)
+      netProfile.captureDimension / Math.max(srcWidth, srcHeight)
     );
     const targetWidth = Math.max(1, Math.round(srcWidth * scale));
     const targetHeight = Math.max(1, Math.round(srcHeight * scale));
@@ -460,8 +526,12 @@ function StoryComposerSession({
     ctx.drawImage(videoEl, 0, 0, targetWidth, targetHeight);
 
     const file =
-      (await canvasToFile(canvas, "image/webp", 0.85)) ??
-      (await canvasToFile(canvas, "image/jpeg", 0.88));
+      (await canvasToFile(canvas, "image/webp", netProfile.captureQuality)) ??
+      (await canvasToFile(
+        canvas,
+        "image/jpeg",
+        Math.min(0.84, netProfile.captureQuality + 0.05)
+      ));
 
     if (!file) {
       setPhotoError("Could not save the captured photo. Please try again.");

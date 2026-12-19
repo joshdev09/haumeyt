@@ -1,23 +1,34 @@
 "use client";
 
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
   AlertCircle,
   Check,
+  ChevronDown,
+  ChevronUp,
   IdCard,
+  Link2,
   Loader2,
   MessageCircle,
   Music2,
   Pause,
   Pencil,
   Play,
-  Plus,
+  RefreshCw,
   Search,
   Sparkles,
   Trash2,
+  Unlink,
   UserPlus,
   X,
 } from "lucide-react";
@@ -31,11 +42,11 @@ import {
   ALBUM_COLOR_PRESETS,
   SUGGESTED_VIBE_TAGS,
   buildDefaultMusicCard,
-  formatMusicCardTrackStrings,
-  parseTrackString,
+  isMusicCardSetupComplete,
 } from "@/lib/musicCard";
-import { SpotifyIcon } from "@/components/SpotifyIcon";
-import { DEMO_USER_PROFILE, SEED_MUSIC_TWINS } from "@/lib/db";
+import type { MusicSearchResult } from "@/lib/musicSearch";
+import { DEMO_USER_PROFILE } from "@/lib/db";
+import { shouldUnoptimizeImage } from "@/lib/mediaUtils";
 import {
   cn,
   getStoredProfile,
@@ -53,33 +64,18 @@ import type {
 
 type FilterTab = "all" | "top90" | "connected";
 
-interface SpotifyStatusState {
-  loaded: boolean;
-  configured: boolean;
-  connected: boolean;
-  redirectUri: string;
-  displayName: string | null;
-  topArtists: string[];
-  topTracks: string[];
-  listeningAura: string | null;
-}
-
-interface SpotifyStatusApiResponse {
-  ok?: boolean;
-  configured?: boolean;
-  connected?: boolean;
-  redirectUri?: string;
-  spotifyDisplayName?: string | null;
-  topArtists?: string[];
-  topTracks?: string[];
-  listeningAura?: string | null;
-  profile?: UserProfile | null;
-}
-
-interface SpotifyFeedbackState {
+interface LastfmFeedbackState {
   kind: "success" | "error" | "setup";
   title: string;
   message: string;
+}
+
+interface MusicTwinsApiResponse {
+  ok?: boolean;
+  unlocked?: boolean;
+  viewerProfile?: UserProfile | null;
+  twins?: MusicTwinProfile[];
+  error?: string;
 }
 
 const FILTER_TABS: Array<{ id: FilterTab; label: string }> = [
@@ -96,37 +92,126 @@ const EQUALIZER_BARS = [
   { id: "eq-5", peak: 16, rest: 5, duration: 0.78 },
 ];
 
+const SYNTH_WAVE_BARS = [
+  { id: "sw-1", maxHeight: 14, minScale: 0.3, midScale: 0.68, delay: 0.0, duration: 1.15 },
+  { id: "sw-2", maxHeight: 20, minScale: 0.24, midScale: 0.82, delay: 0.09, duration: 1.02 },
+  { id: "sw-3", maxHeight: 26, minScale: 0.22, midScale: 0.56, delay: 0.18, duration: 1.28 },
+  { id: "sw-4", maxHeight: 30, minScale: 0.28, midScale: 0.88, delay: 0.27, duration: 0.94 },
+  { id: "sw-5", maxHeight: 24, minScale: 0.22, midScale: 0.62, delay: 0.36, duration: 1.18 },
+  { id: "sw-6", maxHeight: 32, minScale: 0.26, midScale: 0.74, delay: 0.45, duration: 0.9 },
+  { id: "sw-7", maxHeight: 24, minScale: 0.22, midScale: 0.64, delay: 0.54, duration: 1.22 },
+  { id: "sw-8", maxHeight: 30, minScale: 0.28, midScale: 0.86, delay: 0.63, duration: 0.96 },
+  { id: "sw-9", maxHeight: 26, minScale: 0.22, midScale: 0.54, delay: 0.72, duration: 1.26 },
+  { id: "sw-10", maxHeight: 20, minScale: 0.24, midScale: 0.8, delay: 0.81, duration: 1.04 },
+  { id: "sw-11", maxHeight: 14, minScale: 0.3, midScale: 0.66, delay: 0.9, duration: 1.14 },
+];
+
+const SPOTIFY_LINK_PATTERN =
+  /https?:\/\/open\.spotify\.com\/(?:intl-[a-z-]+\/)?track\/[a-zA-Z0-9]+/i;
+
 const focusRingClasses =
   "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]";
 
 const focusRingOnDarkClasses =
   "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white";
 
+function resolveCardAccent(
+  avatarAccent: AvatarAccent,
+  accentTheme?: MusicCardAccentTheme
+): AvatarAccent {
+  if (!accentTheme || accentTheme === "auto") return avatarAccent;
+  const preset = ACCENT_THEME_PRESETS.find((item) => item.id === accentTheme);
+  return preset?.rgb ?? avatarAccent;
+}
+
+function getProviderLabel(provider: MusicTwinProfile["provider"]): string {
+  if (provider === "lastfm") return "Last.fm";
+  if (provider === "spotify") return "Spotify";
+  if (provider === "apple") return "Apple Music";
+  return "HAUmeyt Card";
+}
+
 function SpinningMusicDisc({
   albumColor,
+  artworkUrl,
   reducedMotion,
 }: {
   albumColor: string;
+  artworkUrl?: string;
   reducedMotion: boolean;
 }) {
   return (
     <span
       aria-hidden="true"
       className={cn(
-        "relative flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-zinc-950 ring-1 ring-white/25",
+        "relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-zinc-950 ring-1 ring-white/25",
         !reducedMotion && "animate-[spin_4s_linear_infinite]"
       )}
     >
       <span className="pointer-events-none absolute inset-0 rounded-full bg-[conic-gradient(from_0deg,rgba(255,255,255,0.28)_0deg,transparent_55deg,rgba(255,255,255,0.22)_180deg,transparent_235deg)]" />
       <span
         className={cn(
-          "relative flex h-3 w-3 items-center justify-center rounded-full bg-gradient-to-br",
+          "relative flex h-4 w-4 items-center justify-center overflow-hidden rounded-full bg-gradient-to-br",
           albumColor
         )}
       >
-        <span className="h-1 w-1 rounded-full bg-[#121216] ring-1 ring-white/50" />
+        {artworkUrl ? (
+          <Image
+            src={artworkUrl}
+            alt=""
+            width={16}
+            height={16}
+            unoptimized
+            className="h-full w-full object-cover"
+          />
+        ) : null}
+        <span className="pointer-events-none absolute h-1.5 w-1.5 rounded-full bg-[#121216] ring-1 ring-white/60" />
       </span>
     </span>
+  );
+}
+
+function TrackArtworkTile({
+  artworkUrl,
+  albumColor,
+  title,
+  sizeClass = "h-11 w-11",
+}: {
+  artworkUrl?: string;
+  albumColor: string;
+  title: string;
+  sizeClass?: string;
+}) {
+  if (artworkUrl) {
+    return (
+      <div
+        className={cn(
+          "relative shrink-0 overflow-hidden rounded-xl bg-zinc-900 ring-1 ring-white/15 shadow-xs",
+          sizeClass
+        )}
+      >
+        <Image
+          src={artworkUrl}
+          alt={`${title} album cover`}
+          fill
+          sizes="48px"
+          className="object-cover"
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div
+      aria-hidden="true"
+      className={cn(
+        "flex shrink-0 items-center justify-center rounded-xl bg-gradient-to-br text-white shadow-xs",
+        albumColor,
+        sizeClass
+      )}
+    >
+      <Music2 className="h-5 w-5" strokeWidth={1.5} />
+    </div>
   );
 }
 
@@ -176,59 +261,60 @@ function EqualizerBars({
   );
 }
 
-function computeDynamicMatchPercent(
-  twin: MusicTwinProfile,
-  activeProfile: UserProfile,
-  spotifyConnected: boolean,
-  syncedTopTracks: string[]
-): number | null {
-  if (!spotifyConnected) {
-    return null;
-  }
-
-  let score = twin.matchPercent - 8;
-
-  const twinTrackText = [
-    twin.topTrack.title,
-    twin.topTrack.artist,
-    ...twin.sharedTracks.flatMap((t) => [t.title, t.artist]),
-  ]
-    .join(" ")
-    .toLowerCase();
-
-  const userTracks =
-    syncedTopTracks.length > 0 ? syncedTopTracks : activeProfile.topTracks ?? [];
-
-  let trackOverlap = 0;
-  for (const track of userTracks) {
-    const tokens = track
-      .toLowerCase()
-      .split(/[\s\-•·,]+/)
-      .filter((token) => token.length >= 3);
-    if (tokens.some((token) => twinTrackText.includes(token))) {
-      trackOverlap += 1;
-    }
-  }
-  score += Math.min(15, trackOverlap * 5);
-
-  const twinVibeText = [...twin.vibeTags, twin.listeningAura]
-    .join(" ")
-    .toLowerCase();
-
-  let interestOverlap = 0;
-  for (const interest of activeProfile.interests ?? []) {
-    const normalized = interest.trim().toLowerCase();
-    if (normalized.length >= 3 && twinVibeText.includes(normalized)) {
-      interestOverlap += 1;
-    }
-  }
-  score += Math.min(9, interestOverlap * 3);
-
-  if (activeProfile.college === twin.college) {
-    score += 3;
-  }
-
-  return Math.min(99, Math.max(62, Math.round(score)));
+function SynthWaveVisualizer({
+  connected,
+  reducedMotion,
+}: {
+  connected: boolean;
+  reducedMotion: boolean;
+}) {
+  return (
+    <div
+      aria-hidden="true"
+      className={cn(
+        "flex h-8 shrink-0 items-center gap-[3px]",
+        connected
+          ? "drop-shadow-[0_0_6px_rgba(30,215,96,0.5)]"
+          : "drop-shadow-[0_0_4px_rgba(30,215,96,0.28)]"
+      )}
+    >
+      {SYNTH_WAVE_BARS.map((bar) => (
+        <motion.span
+          key={bar.id}
+          style={{ height: bar.maxHeight }}
+          initial={{ scaleY: reducedMotion ? 0.7 : bar.minScale }}
+          animate={
+            reducedMotion
+              ? { scaleY: 0.7 }
+              : {
+                  scaleY: [
+                    bar.minScale,
+                    1,
+                    bar.midScale * 0.65,
+                    bar.midScale,
+                    bar.minScale * 1.1,
+                  ],
+                }
+          }
+          transition={
+            reducedMotion
+              ? { duration: 0 }
+              : {
+                  duration: connected ? bar.duration * 0.82 : bar.duration,
+                  delay: bar.delay,
+                  repeat: Infinity,
+                  repeatType: "mirror",
+                  ease: "easeInOut",
+                }
+          }
+          className={cn(
+            "w-[3px] origin-center rounded-full bg-gradient-to-b from-emerald-300 via-[#1ED760] to-emerald-400/85 will-change-transform",
+            connected ? "opacity-100" : "opacity-80"
+          )}
+        />
+      ))}
+    </div>
+  );
 }
 
 function MatchRing({
@@ -245,8 +331,8 @@ function MatchRing({
     return (
       <div
         role="img"
-        aria-label="Connect Spotify to see match percentage"
-        title="Connect Spotify to see match"
+        aria-label="Set up your Music Card to see match percentage"
+        title="Set up your Music Card to unlock match %"
         className="relative flex h-16 w-16 shrink-0 items-center justify-center"
       >
         <svg aria-hidden="true" className="h-16 w-16" viewBox="0 0 60 60">
@@ -262,7 +348,11 @@ function MatchRing({
           />
         </svg>
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-          <SpotifyIcon className="h-5 w-5 text-[#1ED760]" />
+          <Music2
+            aria-hidden="true"
+            className="h-5 w-5 text-zinc-200"
+            strokeWidth={1.5}
+          />
         </div>
       </div>
     );
@@ -295,7 +385,7 @@ function MatchRing({
           cy="30"
           r={radius}
           fill="none"
-          stroke={percent >= 90 ? "#F87171" : "#FBBF24"}
+          stroke={percent >= 90 ? "#34D399" : "#F87171"}
           strokeWidth="4"
           strokeLinecap="round"
           strokeDasharray={circumference}
@@ -308,16 +398,276 @@ function MatchRing({
           transition={
             reducedMotion
               ? { duration: 0 }
-              : { duration: 0.75, ease: [0.22, 1, 0.36, 1] }
+              : { duration: 0.7, ease: [0.22, 1, 0.36, 1] }
           }
         />
       </svg>
-      <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-        <span className="text-sm font-bold leading-none text-white tabular-nums">
-          {percent}%
-        </span>
-      </div>
+      <span className="absolute text-sm font-bold text-white tabular-nums">
+        {percent}%
+      </span>
     </div>
+  );
+}
+
+interface PlayPreviewRequest {
+  key: string;
+  title: string;
+  artist: string;
+  previewUrl?: string;
+}
+
+function YourMusicCard({
+  profile,
+  card,
+  matchesUnlocked,
+  playingKey,
+  loadingPreviewKey,
+  prefersReducedMotion,
+  onEdit,
+  onTogglePreview,
+}: {
+  profile: UserProfile;
+  card: UserMusicCard;
+  matchesUnlocked: boolean;
+  playingKey: string | null;
+  loadingPreviewKey: string | null;
+  prefersReducedMotion: boolean;
+  onEdit: () => void;
+  onTogglePreview: (req: PlayPreviewRequest) => void;
+}) {
+  const avatarAccent = useAvatarAccent(
+    profile.avatarUrl || DEMO_USER_PROFILE.avatarUrl
+  );
+  const resolvedAccent = resolveCardAccent(avatarAccent, card.accentTheme);
+  const fullName = `${profile.firstName} ${profile.lastName}`.trim();
+  const isPlaying = playingKey === "my-music-card";
+  const isLoading = loadingPreviewKey === "my-music-card";
+
+  return (
+    <article
+      aria-label="Your Music Card"
+      onClick={(event) => {
+        if ((event.target as HTMLElement).closest("button, a")) return;
+        playAsmrSfx("click");
+        onEdit();
+      }}
+      style={{
+        borderColor: `rgba(${resolvedAccent.r}, ${resolvedAccent.g}, ${resolvedAccent.b}, 0.42)`,
+      }}
+      className="relative flex cursor-pointer flex-col justify-between overflow-hidden rounded-3xl border bg-[#121216] p-5 text-white shadow-lg transition hover:brightness-[1.05] sm:p-6"
+    >
+      <div
+        aria-hidden="true"
+        style={{ backgroundImage: buildDarkGlassGlow(resolvedAccent) }}
+        className="pointer-events-none absolute inset-0 transition-opacity duration-500"
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,rgba(255,255,255,0.06),transparent_36%)]"
+      />
+
+      <div className="relative z-10 flex flex-1 flex-col justify-between">
+        <div>
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-3.5">
+              <Image
+                src={profile.avatarUrl || DEMO_USER_PROFILE.avatarUrl}
+                alt={fullName}
+                width={56}
+                height={56}
+                unoptimized={shouldUnoptimizeImage(profile.avatarUrl)}
+                style={{
+                  boxShadow: `0 0 0 2px rgba(${resolvedAccent.r}, ${resolvedAccent.g}, ${resolvedAccent.b}, 0.55)`,
+                }}
+                className="h-14 w-14 shrink-0 rounded-full bg-zinc-900 object-cover"
+              />
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <h2 className="truncate text-base font-bold text-white">
+                    {fullName}
+                  </h2>
+                  <span className="rounded-md border border-white/20 bg-white/10 px-2 py-0.5 text-xs font-semibold text-zinc-100">
+                    {profile.college}
+                  </span>
+                </div>
+                <p className="truncate text-xs text-zinc-300">
+                  {profile.handle} · {profile.course}
+                </p>
+                <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                  {card.lastfmUsername ? (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2.5 py-0.5 text-xs font-semibold text-emerald-200">
+                      <Check aria-hidden="true" className="h-3 w-3" strokeWidth={2} />
+                      <span>Last.fm</span>
+                    </span>
+                  ) : matchesUnlocked ? (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2.5 py-0.5 text-xs font-semibold text-emerald-200">
+                      <Check aria-hidden="true" className="h-3 w-3" strokeWidth={2} />
+                      <span>Ready</span>
+                    </span>
+                  ) : null}
+                  <span className="truncate text-xs font-medium text-zinc-200">
+                    {card.listeningAura}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                playAsmrSfx("click");
+                onEdit();
+              }}
+              aria-label="Edit your Music Card"
+              className={cn(
+                "inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-white/25 bg-white/10 px-4 text-xs font-semibold text-white transition hover:bg-white/20",
+                focusRingOnDarkClasses
+              )}
+            >
+              <Pencil
+                aria-hidden="true"
+                className="h-3.5 w-3.5"
+                strokeWidth={1.5}
+              />
+              <span>Edit Card</span>
+            </button>
+          </div>
+
+          {/* Frosted Top Track Mini Player */}
+          <div className="mt-4 flex items-center justify-between gap-3 rounded-2xl border border-white/15 bg-white/[0.06] p-3 backdrop-blur-md">
+            <div className="flex min-w-0 items-center gap-3">
+              <TrackArtworkTile
+                artworkUrl={card.topTrack.artworkUrl}
+                albumColor={card.topTrack.albumColor}
+                title={card.topTrack.title}
+                sizeClass="h-11 w-11"
+              />
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-zinc-300">Top Track</p>
+                <p className="truncate text-sm font-bold text-white">
+                  {card.topTrack.title}
+                </p>
+                <p className="truncate text-xs text-zinc-200 tabular-nums">
+                  {card.topTrack.artist} · {card.topTrack.duration}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2.5">
+              {isPlaying && (
+                <EqualizerBars
+                  active
+                  barColor="bg-emerald-400"
+                  reducedMotion={prefersReducedMotion}
+                />
+              )}
+              <button
+                type="button"
+                aria-pressed={isPlaying}
+                disabled={isLoading}
+                onClick={() =>
+                  onTogglePreview({
+                    key: "my-music-card",
+                    title: card.topTrack.title,
+                    artist: card.topTrack.artist,
+                    previewUrl: card.topTrack.previewUrl,
+                  })
+                }
+                aria-label={
+                  isPlaying
+                    ? `Pause preview of ${card.topTrack.title}`
+                    : `Play 30 second preview of ${card.topTrack.title}`
+                }
+                className={cn(
+                  "flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full bg-white text-zinc-950 transition hover:bg-zinc-200 disabled:opacity-70",
+                  focusRingOnDarkClasses
+                )}
+              >
+                {isLoading ? (
+                  <Loader2
+                    aria-hidden="true"
+                    className="h-4 w-4 animate-spin"
+                    strokeWidth={1.75}
+                  />
+                ) : isPlaying ? (
+                  <Pause
+                    aria-hidden="true"
+                    className="h-4 w-4"
+                    strokeWidth={1.75}
+                  />
+                ) : (
+                  <Play
+                    aria-hidden="true"
+                    className="ml-0.5 h-4 w-4"
+                    strokeWidth={1.75}
+                  />
+                )}
+              </button>
+            </div>
+          </div>
+
+          {/* On Repeat List */}
+          <div className="mt-3.5 space-y-1.5">
+            <p className="text-xs font-medium text-zinc-300">On Repeat</p>
+            {card.favoriteTracks.length > 0 ? (
+              <div className="divide-y divide-white/10 rounded-2xl border border-white/15 bg-white/[0.05] backdrop-blur-md">
+                {card.favoriteTracks.map((track) => (
+                  <div
+                    key={track.id}
+                    className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <SpinningMusicDisc
+                        albumColor={track.albumColor}
+                        artworkUrl={track.artworkUrl}
+                        reducedMotion={prefersReducedMotion}
+                      />
+                      <span className="truncate font-semibold text-white">
+                        {track.title}
+                      </span>
+                      <span className="truncate text-zinc-300">
+                        · {track.artist}
+                      </span>
+                    </div>
+                    <span className="shrink-0 text-xs font-medium text-zinc-200 tabular-nums">
+                      {track.duration}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  playAsmrSfx("click");
+                  onEdit();
+                }}
+                className={cn(
+                  "flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-2xl border border-white/15 bg-white/[0.05] px-3 py-2.5 text-xs font-medium text-zinc-200 transition hover:bg-white/10",
+                  focusRingOnDarkClasses
+                )}
+              >
+                <Search aria-hidden="true" className="h-4 w-4" strokeWidth={1.5} />
+                <span>Search and add songs</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {card.vibeTags.length > 0 && (
+          <div className="mt-4 flex flex-wrap gap-2">
+            {card.vibeTags.map((tag) => (
+              <span
+                key={tag}
+                className="rounded-full border border-white/15 bg-white/10 px-3 py-1 text-xs font-medium text-zinc-100"
+              >
+                #{tag}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+    </article>
   );
 }
 
@@ -326,6 +676,7 @@ function MusicTwinCard({
   matchPercent,
   isConnected,
   isPlaying,
+  isLoadingPreview,
   prefersReducedMotion,
   onOpenModal,
   onToggleConnect,
@@ -335,12 +686,14 @@ function MusicTwinCard({
   matchPercent: number | null;
   isConnected: boolean;
   isPlaying: boolean;
+  isLoadingPreview: boolean;
   prefersReducedMotion: boolean;
   onOpenModal: (twin: MusicTwinProfile) => void;
-  onToggleConnect: (twinId: string, twinName: string) => void;
-  onTogglePreview: (twinId: string, trackTitle: string) => void;
+  onToggleConnect: (twin: MusicTwinProfile) => void;
+  onTogglePreview: (req: PlayPreviewRequest) => void;
 }) {
   const avatarAccent = useAvatarAccent(twin.avatarUrl);
+  const resolvedAccent = resolveCardAccent(avatarAccent, twin.accentTheme);
 
   return (
     <motion.article
@@ -358,14 +711,13 @@ function MusicTwinCard({
         onOpenModal(twin);
       }}
       style={{
-        borderColor: `rgba(${avatarAccent.r}, ${avatarAccent.g}, ${avatarAccent.b}, 0.34)`,
+        borderColor: `rgba(${resolvedAccent.r}, ${resolvedAccent.g}, ${resolvedAccent.b}, 0.34)`,
       }}
       className="relative flex cursor-pointer flex-col justify-between overflow-hidden rounded-3xl border bg-[#121216] p-5 text-white shadow-lg transition hover:brightness-[1.06]"
     >
-      {/* Dynamic avatar-derived smoked-glass glow + top specular sheen */}
       <div
         aria-hidden="true"
-        style={{ backgroundImage: buildDarkGlassGlow(avatarAccent) }}
+        style={{ backgroundImage: buildDarkGlassGlow(resolvedAccent) }}
         className="pointer-events-none absolute inset-0 transition-opacity duration-500"
       />
       <div
@@ -375,7 +727,6 @@ function MusicTwinCard({
 
       <div className="relative z-10 flex flex-1 flex-col justify-between">
         <div>
-          {/* Card Header: Avatar + Identity + Match Ring */}
           <div className="flex items-start justify-between gap-3">
             <div className="flex min-w-0 items-center gap-3.5">
               <Image
@@ -383,9 +734,9 @@ function MusicTwinCard({
                 alt={twin.name}
                 width={56}
                 height={56}
-                unoptimized
+                unoptimized={shouldUnoptimizeImage(twin.avatarUrl)}
                 style={{
-                  boxShadow: `0 0 0 2px rgba(${avatarAccent.r}, ${avatarAccent.g}, ${avatarAccent.b}, 0.45)`,
+                  boxShadow: `0 0 0 2px rgba(${resolvedAccent.r}, ${resolvedAccent.g}, ${resolvedAccent.b}, 0.45)`,
                 }}
                 className="h-14 w-14 shrink-0 rounded-full bg-zinc-900 object-cover"
               />
@@ -415,9 +766,8 @@ function MusicTwinCard({
                   {twin.handle} · {twin.course}
                 </p>
                 <div className="mt-1.5 flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2.5 py-0.5 text-xs font-semibold text-emerald-200">
-                    <SpotifyIcon className="h-3.5 w-3.5" />
-                    <span>Spotify</span>
+                  <span className="rounded-full border border-white/20 bg-white/10 px-2.5 py-0.5 text-xs font-medium text-zinc-100">
+                    {getProviderLabel(twin.provider)}
                   </span>
                   <span className="truncate text-xs font-medium text-zinc-200">
                     {twin.listeningAura}
@@ -435,15 +785,12 @@ function MusicTwinCard({
           {/* Frosted Top Track Mini Player */}
           <div className="mt-4 flex items-center justify-between gap-3 rounded-2xl border border-white/15 bg-white/[0.06] p-3 backdrop-blur-md">
             <div className="flex min-w-0 items-center gap-3">
-              <div
-                aria-hidden="true"
-                className={cn(
-                  "flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br text-white shadow-xs",
-                  twin.topTrack.albumColor
-                )}
-              >
-                <Music2 className="h-5 w-5" strokeWidth={1.5} />
-              </div>
+              <TrackArtworkTile
+                artworkUrl={twin.topTrack.artworkUrl}
+                albumColor={twin.topTrack.albumColor}
+                title={twin.topTrack.title}
+                sizeClass="h-11 w-11"
+              />
               <div className="min-w-0">
                 <p className="text-xs font-medium text-zinc-300">Top Track</p>
                 <p className="truncate text-sm font-bold text-white">
@@ -466,18 +813,32 @@ function MusicTwinCard({
               <button
                 type="button"
                 aria-pressed={isPlaying}
-                onClick={() => onTogglePreview(twin.id, twin.topTrack.title)}
+                disabled={isLoadingPreview}
+                onClick={() =>
+                  onTogglePreview({
+                    key: twin.id,
+                    title: twin.topTrack.title,
+                    artist: twin.topTrack.artist,
+                    previewUrl: twin.topTrack.previewUrl,
+                  })
+                }
                 aria-label={
                   isPlaying
-                    ? `Pause ${twin.topTrack.title}`
-                    : `Preview ${twin.topTrack.title}`
+                    ? `Pause preview of ${twin.topTrack.title}`
+                    : `Play 30 second preview of ${twin.topTrack.title}`
                 }
                 className={cn(
-                  "flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full bg-white text-zinc-950 transition hover:bg-zinc-200",
+                  "flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full bg-white text-zinc-950 transition hover:bg-zinc-200 disabled:opacity-70",
                   focusRingOnDarkClasses
                 )}
               >
-                {isPlaying ? (
+                {isLoadingPreview ? (
+                  <Loader2
+                    aria-hidden="true"
+                    className="h-4 w-4 animate-spin"
+                    strokeWidth={1.75}
+                  />
+                ) : isPlaying ? (
                   <Pause
                     aria-hidden="true"
                     className="h-4 w-4"
@@ -494,54 +855,57 @@ function MusicTwinCard({
             </div>
           </div>
 
-          {/* Frosted Shared Tracks */}
-          <div className="mt-3.5 space-y-1.5">
-            <p className="text-xs font-medium text-zinc-300">Shared Tracks</p>
-            <div className="divide-y divide-white/10 rounded-2xl border border-white/15 bg-white/[0.05] backdrop-blur-md">
-              {twin.sharedTracks.map((track) => (
-                <div
-                  key={track.id}
-                  className="flex items-center justify-between gap-2 px-3 py-2.5 text-xs"
-                >
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    <SpinningMusicDisc
-                      albumColor={track.albumColor}
-                      reducedMotion={prefersReducedMotion}
-                    />
-                    <span className="truncate font-semibold text-white">
-                      {track.title}
-                    </span>
-                    <span className="truncate text-zinc-300">
-                      · {track.artist}
+          {/* On Repeat / Shared Tracks */}
+          {twin.sharedTracks.length > 0 && (
+            <div className="mt-3.5 space-y-1.5">
+              <p className="text-xs font-medium text-zinc-300">On Repeat</p>
+              <div className="divide-y divide-white/10 rounded-2xl border border-white/15 bg-white/[0.05] backdrop-blur-md">
+                {twin.sharedTracks.map((track) => (
+                  <div
+                    key={track.id}
+                    className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <SpinningMusicDisc
+                        albumColor={track.albumColor}
+                        artworkUrl={track.artworkUrl}
+                        reducedMotion={prefersReducedMotion}
+                      />
+                      <span className="truncate font-semibold text-white">
+                        {track.title}
+                      </span>
+                      <span className="truncate text-zinc-300">
+                        · {track.artist}
+                      </span>
+                    </div>
+                    <span className="shrink-0 text-xs font-medium text-zinc-200 tabular-nums">
+                      {track.duration}
                     </span>
                   </div>
-                  <span className="shrink-0 text-xs font-medium text-zinc-200 tabular-nums">
-                    {track.duration}
-                  </span>
-                </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {twin.vibeTags.length > 0 && (
+            <div className="mt-3.5 flex flex-wrap gap-2">
+              {twin.vibeTags.map((tag) => (
+                <span
+                  key={tag}
+                  className="rounded-full border border-white/15 bg-white/10 px-3 py-1 text-xs font-medium text-zinc-100"
+                >
+                  #{tag}
+                </span>
               ))}
             </div>
-          </div>
-
-          {/* Glassy Vibe Tags */}
-          <div className="mt-3.5 flex flex-wrap gap-2">
-            {twin.vibeTags.map((tag) => (
-              <span
-                key={tag}
-                className="rounded-full border border-white/15 bg-white/10 px-3 py-1 text-xs font-medium text-zinc-100"
-              >
-                #{tag}
-              </span>
-            ))}
-          </div>
+          )}
         </div>
 
-        {/* Action Footer */}
         <div className="mt-5 grid grid-cols-1 gap-2 border-t border-white/15 pt-4 sm:grid-cols-3">
           <button
             type="button"
             aria-pressed={isConnected}
-            onClick={() => onToggleConnect(twin.id, twin.name)}
+            onClick={() => onToggleConnect(twin)}
             className={cn(
               "inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition",
               focusRingOnDarkClasses,
@@ -584,7 +948,7 @@ function MusicTwinCard({
               className="h-4 w-4 text-zinc-100"
               strokeWidth={1.5}
             />
-            <span>Tap ID Check</span>
+            <span>Tap ID</span>
           </Link>
 
           <Link
@@ -613,9 +977,10 @@ function MusicTwinDetailModal({
   matchPercent,
   isConnected,
   isPlaying,
+  isLoadingPreview,
   prefersReducedMotion,
   onClose,
-  onConnectSpotify,
+  onSetupCard,
   onToggleConnect,
   onTogglePreview,
 }: {
@@ -623,96 +988,79 @@ function MusicTwinDetailModal({
   matchPercent: number | null;
   isConnected: boolean;
   isPlaying: boolean;
+  isLoadingPreview: boolean;
   prefersReducedMotion: boolean;
   onClose: () => void;
-  onConnectSpotify: () => void;
-  onToggleConnect: (twinId: string, twinName: string) => void;
-  onTogglePreview: (twinId: string, trackTitle: string) => void;
+  onSetupCard: () => void;
+  onToggleConnect: (twin: MusicTwinProfile) => void;
+  onTogglePreview: (req: PlayPreviewRequest) => void;
 }) {
   const avatarAccent = useAvatarAccent(twin.avatarUrl);
+  const resolvedAccent = resolveCardAccent(avatarAccent, twin.accentTheme);
+  const progressColor = matchPercent !== null && matchPercent >= 90 ? "#34D399" : "#F87171";
 
   useEffect(() => {
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        onClose();
-      }
+      if (event.key === "Escape") onClose();
     };
     window.addEventListener("keydown", handleKeyDown);
-
     return () => {
       document.body.style.overflow = previousOverflow;
       window.removeEventListener("keydown", handleKeyDown);
     };
   }, [onClose]);
 
-  const progressColor = `rgb(${avatarAccent.r}, ${avatarAccent.g}, ${avatarAccent.b})`;
-
   return (
     <motion.div
-      key="music-twin-modal-backdrop"
-      initial={prefersReducedMotion ? false : { opacity: 0 }}
+      initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       transition={{ duration: prefersReducedMotion ? 0 : 0.18 }}
-      onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-50 flex items-end justify-center bg-zinc-950/80 p-0 backdrop-blur-xs sm:items-center sm:p-4"
     >
       <motion.div
         role="dialog"
         aria-modal="true"
         aria-labelledby="music-twin-modal-title"
         initial={
-          prefersReducedMotion ? false : { opacity: 0, scale: 0.95, y: 10 }
+          prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: 20, scale: 0.98 }
         }
-        animate={{ opacity: 1, scale: 1, y: 0 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
         exit={
-          prefersReducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: 8 }
+          prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 16, scale: 0.98 }
         }
         transition={{
           duration: prefersReducedMotion ? 0 : 0.22,
           ease: [0.22, 1, 0.36, 1],
         }}
-        onClick={(event) => event.stopPropagation()}
         style={{
-          borderColor: `rgba(${avatarAccent.r}, ${avatarAccent.g}, ${avatarAccent.b}, 0.42)`,
+          borderColor: `rgba(${resolvedAccent.r}, ${resolvedAccent.g}, ${resolvedAccent.b}, 0.42)`,
         }}
-        className="relative flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border bg-[#121216] text-white shadow-2xl"
+        className="relative flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl border bg-[#121216] text-white shadow-2xl sm:rounded-3xl"
       >
-        {/* Dynamic avatar-derived smoked-glass glow + top specular sheen */}
         <div
           aria-hidden="true"
-          style={{ backgroundImage: buildDarkGlassGlow(avatarAccent) }}
+          style={{ backgroundImage: buildDarkGlassGlow(resolvedAccent) }}
           className="pointer-events-none absolute inset-0"
         />
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,rgba(255,255,255,0.06),transparent_32%)]"
-        />
 
-        {/* Header Bar */}
-        <div className="relative z-10 flex items-center justify-between gap-3 border-b border-white/15 px-5 py-4">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2.5 py-0.5 text-xs font-semibold text-emerald-200">
-              <SpotifyIcon className="h-3.5 w-3.5" />
-              <span>Spotify</span>
-            </span>
-            <span className="text-xs font-semibold text-zinc-200 tabular-nums">
-              {twin.rfidCode}
-            </span>
-          </div>
-
+        {/* Header Close Row */}
+        <div className="relative z-10 flex items-center justify-between border-b border-white/15 px-5 py-3.5">
+          <span className="text-xs font-semibold text-zinc-200">
+            {getProviderLabel(twin.provider)} · Music Twin
+          </span>
           <button
             type="button"
-            onClick={() => {
-              playAsmrSfx("click");
-              onClose();
-            }}
-            aria-label="Close modal"
+            onClick={onClose}
+            aria-label="Close Music Twin profile"
             className={cn(
-              "inline-flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-full border border-white/20 bg-white/10 text-white transition hover:bg-white/20",
+              "inline-flex h-11 w-11 min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full border border-white/20 bg-white/10 text-white transition hover:bg-white/20",
               focusRingOnDarkClasses
             )}
           >
@@ -720,9 +1068,8 @@ function MusicTwinDetailModal({
           </button>
         </div>
 
-        {/* Scrollable Modal Body */}
+        {/* Scrollable Body */}
         <div className="subtle-scrollbar relative z-10 flex-1 space-y-5 overflow-y-auto p-5">
-          {/* Identity Hero */}
           <div className="flex items-start justify-between gap-4">
             <div className="flex min-w-0 items-center gap-4">
               <Image
@@ -730,9 +1077,9 @@ function MusicTwinDetailModal({
                 alt={twin.name}
                 width={80}
                 height={80}
-                unoptimized
+                unoptimized={shouldUnoptimizeImage(twin.avatarUrl)}
                 style={{
-                  boxShadow: `0 0 0 3px rgba(${avatarAccent.r}, ${avatarAccent.g}, ${avatarAccent.b}, 0.5)`,
+                  boxShadow: `0 0 0 3px rgba(${resolvedAccent.r}, ${resolvedAccent.g}, ${resolvedAccent.b}, 0.5)`,
                 }}
                 className="h-20 w-20 shrink-0 rounded-full bg-zinc-900 object-cover"
               />
@@ -763,7 +1110,6 @@ function MusicTwinDetailModal({
             />
           </div>
 
-          {/* Taste Match Progress Bar or Connect Prompt */}
           {matchPercent !== null ? (
             <div className="rounded-2xl border border-white/15 bg-white/[0.06] p-4 backdrop-blur-md">
               <div className="flex items-center justify-between gap-2 text-xs">
@@ -800,47 +1146,64 @@ function MusicTwinDetailModal({
                   className="h-full rounded-full"
                 />
               </div>
+
+              {((twin.sharedArtists?.length ?? 0) > 0 ||
+                (twin.sharedVibes?.length ?? 0) > 0) && (
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                  {twin.sharedArtists?.map((artist) => (
+                    <span
+                      key={`artist-${artist}`}
+                      className="rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2.5 py-0.5 text-xs font-medium text-emerald-100"
+                    >
+                      {artist}
+                    </span>
+                  ))}
+                  {twin.sharedVibes?.map((vibe) => (
+                    <span
+                      key={`vibe-${vibe}`}
+                      className="rounded-full border border-white/20 bg-white/10 px-2.5 py-0.5 text-xs font-medium text-zinc-100"
+                    >
+                      #{vibe}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           ) : (
             <div className="rounded-2xl border border-white/15 bg-white/[0.06] p-4 backdrop-blur-md">
-              <div className="flex items-start gap-2.5">
-                <SpotifyIcon className="mt-0.5 h-5 w-5 shrink-0 text-[#1ED760]" />
-                <div className="min-w-0 flex-1">
-                  <p className="text-sm font-semibold text-white">
-                    Connect Spotify to see your match
-                  </p>
-                  <p className="mt-1 text-xs leading-relaxed text-zinc-300">
-                    Sign in with your Spotify account to calculate your real
-                    music taste compatibility with {twin.name}.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={onConnectSpotify}
-                    className={cn(
-                      "mt-3 inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-full border border-white/15 bg-[#147D39] px-5 text-xs font-semibold text-white transition hover:bg-[#199445]",
-                      focusRingOnDarkClasses
-                    )}
-                  >
-                    <SpotifyIcon className="h-4 w-4" />
-                    <span>Connect Spotify</span>
-                  </button>
-                </div>
-              </div>
+              <p className="text-sm font-semibold text-white">
+                Complete your Music Card to see your match
+              </p>
+              <p className="mt-1 text-xs leading-relaxed text-zinc-300">
+                Add 1 Top Track and 2 On Repeat songs (or sync Last.fm) to
+                calculate your compatibility score with {twin.name}.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onSetupCard();
+                }}
+                className={cn(
+                  "mt-3 inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-full bg-white px-5 text-xs font-semibold text-zinc-950 transition hover:bg-zinc-200",
+                  focusRingOnDarkClasses
+                )}
+              >
+                <Search aria-hidden="true" className="h-4 w-4" strokeWidth={1.5} />
+                <span>Set up Music Card</span>
+              </button>
             </div>
           )}
 
-          {/* Frosted Top Track Mini Player */}
+          {/* Top Track Mini Player */}
           <div className="flex items-center justify-between gap-3 rounded-2xl border border-white/15 bg-white/[0.06] p-3.5 backdrop-blur-md">
             <div className="flex min-w-0 items-center gap-3">
-              <div
-                aria-hidden="true"
-                className={cn(
-                  "flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br text-white shadow-xs",
-                  twin.topTrack.albumColor
-                )}
-              >
-                <Music2 className="h-5 w-5" strokeWidth={1.5} />
-              </div>
+              <TrackArtworkTile
+                artworkUrl={twin.topTrack.artworkUrl}
+                albumColor={twin.topTrack.albumColor}
+                title={twin.topTrack.title}
+                sizeClass="h-12 w-12"
+              />
               <div className="min-w-0">
                 <p className="text-xs font-medium text-zinc-300">Top Track</p>
                 <p className="truncate text-sm font-bold text-white">
@@ -863,18 +1226,32 @@ function MusicTwinDetailModal({
               <button
                 type="button"
                 aria-pressed={isPlaying}
-                onClick={() => onTogglePreview(twin.id, twin.topTrack.title)}
+                disabled={isLoadingPreview}
+                onClick={() =>
+                  onTogglePreview({
+                    key: twin.id,
+                    title: twin.topTrack.title,
+                    artist: twin.topTrack.artist,
+                    previewUrl: twin.topTrack.previewUrl,
+                  })
+                }
                 aria-label={
                   isPlaying
-                    ? `Pause ${twin.topTrack.title}`
-                    : `Preview ${twin.topTrack.title}`
+                    ? `Pause preview of ${twin.topTrack.title}`
+                    : `Play 30 second preview of ${twin.topTrack.title}`
                 }
                 className={cn(
-                  "flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full bg-white text-zinc-950 transition hover:bg-zinc-200",
+                  "flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full bg-white text-zinc-950 transition hover:bg-zinc-200 disabled:opacity-70",
                   focusRingOnDarkClasses
                 )}
               >
-                {isPlaying ? (
+                {isLoadingPreview ? (
+                  <Loader2
+                    aria-hidden="true"
+                    className="h-4 w-4 animate-spin"
+                    strokeWidth={1.75}
+                  />
+                ) : isPlaying ? (
                   <Pause
                     aria-hidden="true"
                     className="h-4 w-4"
@@ -891,40 +1268,39 @@ function MusicTwinDetailModal({
             </div>
           </div>
 
-          {/* Frosted Shared Tracks List */}
-          <div className="space-y-2">
-            <h3 className="text-xs font-semibold text-zinc-200">
-              Shared Tracks ({twin.sharedTracks.length})
-            </h3>
-            <div className="divide-y divide-white/10 rounded-2xl border border-white/15 bg-white/[0.05] backdrop-blur-md">
-              {twin.sharedTracks.map((track) => (
-                <div
-                  key={track.id}
-                  className="flex items-center justify-between gap-2 px-3.5 py-3 text-xs"
-                >
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    <SpinningMusicDisc
-                      albumColor={track.albumColor}
-                      reducedMotion={prefersReducedMotion}
-                    />
-                    <span className="truncate font-semibold text-white">
-                      {track.title}
-                    </span>
-                    <span className="truncate text-zinc-300">
-                      · {track.artist}
+          {/* On Repeat List */}
+          {twin.sharedTracks.length > 0 && (
+            <div className="space-y-2">
+              <p className="text-xs font-medium text-zinc-300">On Repeat</p>
+              <div className="divide-y divide-white/10 rounded-2xl border border-white/15 bg-white/[0.05]">
+                {twin.sharedTracks.map((track) => (
+                  <div
+                    key={track.id}
+                    className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <SpinningMusicDisc
+                        albumColor={track.albumColor}
+                        artworkUrl={track.artworkUrl}
+                        reducedMotion={prefersReducedMotion}
+                      />
+                      <div className="min-w-0">
+                        <p className="truncate font-semibold text-white">
+                          {track.title}
+                        </p>
+                        <p className="truncate text-zinc-300">{track.artist}</p>
+                      </div>
+                    </div>
+                    <span className="shrink-0 font-medium text-zinc-200 tabular-nums">
+                      {track.duration}
                     </span>
                   </div>
-                  <span className="shrink-0 text-xs font-medium text-zinc-200 tabular-nums">
-                    {track.duration}
-                  </span>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
-          </div>
+          )}
 
-          {/* Glassy Vibe Tags */}
-          <div className="space-y-2">
-            <h3 className="text-xs font-semibold text-zinc-200">Vibe Tags</h3>
+          {twin.vibeTags.length > 0 && (
             <div className="flex flex-wrap gap-2">
               {twin.vibeTags.map((tag) => (
                 <span
@@ -935,15 +1311,15 @@ function MusicTwinDetailModal({
                 </span>
               ))}
             </div>
-          </div>
+          )}
         </div>
 
-        {/* Fixed Bottom Action Footer */}
+        {/* Fixed Modal Footer */}
         <div className="relative z-10 grid grid-cols-1 gap-2 border-t border-white/15 bg-[#121216]/95 p-4 backdrop-blur-md sm:grid-cols-3">
           <button
             type="button"
             aria-pressed={isConnected}
-            onClick={() => onToggleConnect(twin.id, twin.name)}
+            onClick={() => onToggleConnect(twin)}
             className={cn(
               "inline-flex min-h-[48px] cursor-pointer items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition",
               focusRingOnDarkClasses,
@@ -1010,275 +1386,30 @@ function MusicTwinDetailModal({
   );
 }
 
-function resolveCardAccent(
-  avatarAccent: AvatarAccent,
-  accentTheme: MusicCardAccentTheme
-): AvatarAccent {
-  if (accentTheme === "auto") return avatarAccent;
-  const preset = ACCENT_THEME_PRESETS.find((item) => item.id === accentTheme);
-  return preset?.rgb ?? avatarAccent;
-}
-
-function YourMusicCard({
-  profile,
-  card,
-  spotifyConnected,
-  isPlaying,
-  prefersReducedMotion,
-  onEdit,
-  onTogglePreview,
-}: {
-  profile: UserProfile;
-  card: UserMusicCard;
-  spotifyConnected: boolean;
-  isPlaying: boolean;
-  prefersReducedMotion: boolean;
-  onEdit: () => void;
-  onTogglePreview: (twinId: string, trackTitle: string) => void;
-}) {
-  const avatarAccent = useAvatarAccent(
-    profile.avatarUrl || DEMO_USER_PROFILE.avatarUrl
-  );
-  const resolvedAccent = resolveCardAccent(avatarAccent, card.accentTheme);
-  const fullName = `${profile.firstName} ${profile.lastName}`.trim();
-
-  return (
-    <article
-      aria-label="Your Music Card"
-      onClick={(event) => {
-        if ((event.target as HTMLElement).closest("button, a")) return;
-        playAsmrSfx("click");
-        onEdit();
-      }}
-      style={{
-        borderColor: `rgba(${resolvedAccent.r}, ${resolvedAccent.g}, ${resolvedAccent.b}, 0.42)`,
-      }}
-      className="relative flex cursor-pointer flex-col justify-between overflow-hidden rounded-3xl border bg-[#121216] p-5 text-white shadow-lg transition hover:brightness-[1.05] sm:p-6"
-    >
-      <div
-        aria-hidden="true"
-        style={{ backgroundImage: buildDarkGlassGlow(resolvedAccent) }}
-        className="pointer-events-none absolute inset-0 transition-opacity duration-500"
-      />
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,rgba(255,255,255,0.06),transparent_36%)]"
-      />
-
-      <div className="relative z-10 flex flex-1 flex-col justify-between">
-        <div>
-          {/* Card Header */}
-          <div className="flex items-start justify-between gap-3">
-            <div className="flex min-w-0 items-center gap-3.5">
-              <Image
-                src={profile.avatarUrl || DEMO_USER_PROFILE.avatarUrl}
-                alt={fullName}
-                width={56}
-                height={56}
-                unoptimized
-                style={{
-                  boxShadow: `0 0 0 2px rgba(${resolvedAccent.r}, ${resolvedAccent.g}, ${resolvedAccent.b}, 0.55)`,
-                }}
-                className="h-14 w-14 shrink-0 rounded-full bg-zinc-900 object-cover"
-              />
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <h2 className="truncate text-base font-bold text-white">
-                    {fullName}
-                  </h2>
-                  <span className="rounded-md border border-white/20 bg-white/10 px-2 py-0.5 text-xs font-semibold text-zinc-100">
-                    {profile.college}
-                  </span>
-                </div>
-                <p className="truncate text-xs text-zinc-300">
-                  {profile.handle} · {profile.course}
-                </p>
-                <div className="mt-1.5 flex flex-wrap items-center gap-2">
-                  {spotifyConnected && (
-                    <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2.5 py-0.5 text-xs font-semibold text-emerald-200">
-                      <SpotifyIcon className="h-3.5 w-3.5" />
-                      <span>Spotify</span>
-                    </span>
-                  )}
-                  <span className="truncate text-xs font-medium text-zinc-200">
-                    {card.listeningAura}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                playAsmrSfx("click");
-                onEdit();
-              }}
-              aria-label="Edit your Music Card"
-              className={cn(
-                "inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-white/25 bg-white/10 px-4 text-xs font-semibold text-white transition hover:bg-white/20",
-                focusRingOnDarkClasses
-              )}
-            >
-              <Pencil
-                aria-hidden="true"
-                className="h-3.5 w-3.5"
-                strokeWidth={1.5}
-              />
-              <span>Edit Card</span>
-            </button>
-          </div>
-
-          {/* Frosted Top Track Mini Player */}
-          <div className="mt-4 flex items-center justify-between gap-3 rounded-2xl border border-white/15 bg-white/[0.06] p-3 backdrop-blur-md">
-            <div className="flex min-w-0 items-center gap-3">
-              <div
-                aria-hidden="true"
-                className={cn(
-                  "flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br text-white shadow-xs",
-                  card.topTrack.albumColor
-                )}
-              >
-                <Music2 className="h-5 w-5" strokeWidth={1.5} />
-              </div>
-              <div className="min-w-0">
-                <p className="text-xs font-medium text-zinc-300">Top Track</p>
-                <p className="truncate text-sm font-bold text-white">
-                  {card.topTrack.title}
-                </p>
-                <p className="truncate text-xs text-zinc-200 tabular-nums">
-                  {card.topTrack.artist} · {card.topTrack.duration}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2.5">
-              {isPlaying && (
-                <EqualizerBars
-                  active
-                  barColor="bg-emerald-400"
-                  reducedMotion={prefersReducedMotion}
-                />
-              )}
-              <button
-                type="button"
-                aria-pressed={isPlaying}
-                onClick={() =>
-                  onTogglePreview("my-music-card", card.topTrack.title)
-                }
-                aria-label={
-                  isPlaying
-                    ? `Pause ${card.topTrack.title}`
-                    : `Preview ${card.topTrack.title}`
-                }
-                className={cn(
-                  "flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full bg-white text-zinc-950 transition hover:bg-zinc-200",
-                  focusRingOnDarkClasses
-                )}
-              >
-                {isPlaying ? (
-                  <Pause
-                    aria-hidden="true"
-                    className="h-4 w-4"
-                    strokeWidth={1.75}
-                  />
-                ) : (
-                  <Play
-                    aria-hidden="true"
-                    className="ml-0.5 h-4 w-4"
-                    strokeWidth={1.75}
-                  />
-                )}
-              </button>
-            </div>
-          </div>
-
-          {/* On Repeat List */}
-          <div className="mt-3.5 space-y-1.5">
-            <p className="text-xs font-medium text-zinc-300">On Repeat</p>
-            {card.favoriteTracks.length > 0 ? (
-              <div className="divide-y divide-white/10 rounded-2xl border border-white/15 bg-white/[0.05] backdrop-blur-md">
-                {card.favoriteTracks.map((track) => (
-                  <div
-                    key={track.id}
-                    className="flex items-center justify-between gap-2 px-3 py-2.5 text-xs"
-                  >
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <SpinningMusicDisc
-                        albumColor={track.albumColor}
-                        reducedMotion={prefersReducedMotion}
-                      />
-                      <span className="truncate font-semibold text-white">
-                        {track.title}
-                      </span>
-                      <span className="truncate text-zinc-300">
-                        · {track.artist}
-                      </span>
-                    </div>
-                    <span className="shrink-0 text-xs font-medium text-zinc-200 tabular-nums">
-                      {track.duration}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  playAsmrSfx("click");
-                  onEdit();
-                }}
-                className={cn(
-                  "flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-2xl border border-white/15 bg-white/[0.05] px-3 py-2.5 text-xs font-medium text-zinc-200 transition hover:bg-white/10",
-                  focusRingOnDarkClasses
-                )}
-              >
-                <Plus aria-hidden="true" className="h-4 w-4" strokeWidth={1.5} />
-                <span>Add favorite tracks</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Vibe Tags */}
-        {card.vibeTags.length > 0 && (
-          <div className="mt-4 flex flex-wrap gap-2">
-            {card.vibeTags.map((tag) => (
-              <span
-                key={tag}
-                className="rounded-full border border-white/15 bg-white/10 px-3 py-1 text-xs font-medium text-zinc-100"
-              >
-                #{tag}
-              </span>
-            ))}
-          </div>
-        )}
-      </div>
-    </article>
-  );
-}
-
 function EditMusicCardModal({
   profile,
   initialCard,
-  spotifyConnected,
-  spotifyAura,
-  syncedTracks,
+  playingKey,
+  loadingPreviewKey,
   prefersReducedMotion,
   onClose,
   onSaved,
+  onTogglePreview,
 }: {
   profile: UserProfile;
   initialCard: UserMusicCard;
-  spotifyConnected: boolean;
-  spotifyAura: string | null;
-  syncedTracks: string[];
+  playingKey: string | null;
+  loadingPreviewKey: string | null;
   prefersReducedMotion: boolean;
   onClose: () => void;
   onSaved: (savedProfile: UserProfile, savedCard: UserMusicCard) => void;
+  onTogglePreview: (req: PlayPreviewRequest) => void;
 }) {
   const avatarAccent = useAvatarAccent(
     profile.avatarUrl || DEMO_USER_PROFILE.avatarUrl
   );
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
   const [draftAura, setDraftAura] = useState(initialCard.listeningAura);
   const [draftTopTrack, setDraftTopTrack] = useState<UserMusicCardTrack>({
     ...initialCard.topTrack,
@@ -1291,12 +1422,23 @@ function EditMusicCardModal({
   const [draftTheme, setDraftTheme] = useState<MusicCardAccentTheme>(
     initialCard.accentTheme
   );
+  const [showManualEditor, setShowManualEditor] = useState(false);
+
+  const [songQuery, setSongQuery] = useState("");
+  const [searchResults, setSearchResults] = useState<MusicSearchResult[]>([]);
+  const [searchSource, setSearchSource] = useState<string | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
   useEffect(() => {
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
+    const raf = window.requestAnimationFrame(() => {
+      searchInputRef.current?.focus();
+    });
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !saving) {
@@ -1305,10 +1447,61 @@ function EditMusicCardModal({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => {
+      window.cancelAnimationFrame(raf);
       document.body.style.overflow = previousOverflow;
       window.removeEventListener("keydown", handleKeyDown);
     };
   }, [onClose, saving]);
+
+  const runSongSearch = useCallback(async (raw: string) => {
+    const q = raw.trim();
+    if (q.length < 2) {
+      setSearchResults([]);
+      setSearchSource(null);
+      setSearchError(null);
+      setSearching(false);
+      return;
+    }
+
+    setSearching(true);
+    setSearchError(null);
+    try {
+      const res = await fetch(
+        `/api/music/search?q=${encodeURIComponent(q)}`,
+        { cache: "no-store" }
+      );
+      const data = (await res.json()) as {
+        ok?: boolean;
+        source?: string;
+        results?: MusicSearchResult[];
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        setSearchError(data.error ?? "Unable to search songs right now.");
+        setSearchResults([]);
+        return;
+      }
+      setSearchSource(data.source ?? "itunes");
+      setSearchResults(Array.isArray(data.results) ? data.results : []);
+    } catch {
+      setSearchError("Network error while searching songs. Please try again.");
+    } finally {
+      setSearching(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const q = songQuery.trim();
+    if (q.length < 2) {
+      return;
+    }
+    const isSpotifyLink = SPOTIFY_LINK_PATTERN.test(q);
+    const delayMs = isSpotifyLink ? 60 : 320;
+    const timer = window.setTimeout(() => {
+      void runSongSearch(q);
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [runSongSearch, songQuery]);
 
   const previewAccent = resolveCardAccent(avatarAccent, draftTheme);
   const fullName = `${profile.firstName} ${profile.lastName}`.trim();
@@ -1326,37 +1519,56 @@ function EditMusicCardModal({
     return list;
   }, [draftTags]);
 
-  function handleImportSpotify() {
-    if (syncedTracks.length === 0) return;
+  function handleSetAsTopTrack(track: MusicSearchResult) {
     playAsmrSfx("select");
-    const parsed = syncedTracks.slice(0, 5).map((entry, idx) =>
-      parseTrackString(entry, idx)
-    );
-    if (parsed[0]) {
-      setDraftTopTrack(parsed[0]);
-    }
-    setDraftFavorites(parsed.slice(1, 5));
-    if (spotifyAura?.trim()) {
-      setDraftAura(spotifyAura.trim().slice(0, 60));
+    setDraftTopTrack({
+      id: "top-track",
+      title: track.title,
+      artist: track.artist,
+      duration: track.duration,
+      albumColor: track.albumColor,
+      artworkUrl: track.artworkUrl,
+      previewUrl: track.previewUrl,
+      genre: track.genre,
+      spotifyUrl: track.spotifyUrl,
+    });
+    if (track.genre && draftTags.length < 6) {
+      setDraftTags((prev) =>
+        prev.some((t) => t.toLowerCase() === track.genre!.toLowerCase())
+          ? prev
+          : [...prev, track.genre!]
+      );
     }
     setFormError(null);
   }
 
-  function handleAddFavoriteTrack() {
-    if (draftFavorites.length >= 4) return;
-    playAsmrSfx("tap");
-    const nextIndex = draftFavorites.length + 1;
+  function handleAddToOnRepeat(track: MusicSearchResult) {
+    const alreadyExists = draftFavorites.some(
+      (item) =>
+        item.title.toLowerCase() === track.title.toLowerCase() &&
+        item.artist.toLowerCase() === track.artist.toLowerCase()
+    );
+    if (alreadyExists) return;
+    if (draftFavorites.length >= 4) {
+      setFormError("You can add up to 4 tracks in On Repeat. Remove one first.");
+      return;
+    }
+    playAsmrSfx("select");
     setDraftFavorites((prev) => [
       ...prev,
       {
-        id: `track-${Date.now()}-${nextIndex}`,
-        title: "",
-        artist: "",
-        duration: "3:30",
-        albumColor:
-          ALBUM_COLOR_PRESETS[nextIndex % ALBUM_COLOR_PRESETS.length].gradient,
+        id: track.id,
+        title: track.title,
+        artist: track.artist,
+        duration: track.duration,
+        albumColor: track.albumColor,
+        artworkUrl: track.artworkUrl,
+        previewUrl: track.previewUrl,
+        genre: track.genre,
+        spotifyUrl: track.spotifyUrl,
       },
     ]);
+    setFormError(null);
   }
 
   function handleUpdateFavoriteTrack(
@@ -1451,15 +1663,21 @@ function EditMusicCardModal({
         body: JSON.stringify({
           listeningAura: trimmedAura,
           topTrack: {
+            ...draftTopTrack,
             id: "top-track",
             title: trimmedTopTitle,
             artist: trimmedTopArtist,
             duration: draftTopTrack.duration.trim() || "3:30",
-            albumColor: draftTopTrack.albumColor,
           },
           favoriteTracks: cleanedFavorites,
           vibeTags: draftTags,
           accentTheme: draftTheme,
+          ...(initialCard.lastfmUsername
+            ? { lastfmUsername: initialCard.lastfmUsername }
+            : {}),
+          ...(initialCard.topArtists
+            ? { topArtists: initialCard.topArtists }
+            : {}),
         }),
       });
 
@@ -1492,12 +1710,10 @@ function EditMusicCardModal({
     <motion.div
       initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0 }}
       animate={{ opacity: 1 }}
-      exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0 }}
+      exit={{ opacity: 0 }}
       transition={{ duration: prefersReducedMotion ? 0 : 0.18 }}
       onClick={(event) => {
-        if (event.target === event.currentTarget && !saving) {
-          onClose();
-        }
+        if (event.target === event.currentTarget && !saving) onClose();
       }}
       className="fixed inset-0 z-50 flex items-end justify-center bg-zinc-950/75 p-0 backdrop-blur-xs sm:items-center sm:p-4"
     >
@@ -1540,13 +1756,9 @@ function EditMusicCardModal({
           </button>
         </div>
 
-        <form
-          onSubmit={handleSubmit}
-          className="flex min-h-0 flex-1 flex-col"
-        >
-          {/* Scrollable Body */}
+        <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
           <div className="subtle-scrollbar flex-1 space-y-6 overflow-y-auto px-5 py-5">
-            {/* Live Smoked-Glass Card Preview */}
+            {/* Live Smoked-Glass Preview */}
             <div>
               <p className="mb-2 text-xs font-semibold text-zinc-800">
                 Live Preview
@@ -1562,10 +1774,6 @@ function EditMusicCardModal({
                   style={{ backgroundImage: buildDarkGlassGlow(previewAccent) }}
                   className="pointer-events-none absolute inset-0"
                 />
-                <div
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,rgba(255,255,255,0.06),transparent_36%)]"
-                />
                 <div className="relative z-10 space-y-3">
                   <div className="flex items-center gap-3">
                     <Image
@@ -1573,7 +1781,7 @@ function EditMusicCardModal({
                       alt={fullName}
                       width={44}
                       height={44}
-                      unoptimized
+                      unoptimized={shouldUnoptimizeImage(profile.avatarUrl)}
                       style={{
                         boxShadow: `0 0 0 2px rgba(${previewAccent.r}, ${previewAccent.g}, ${previewAccent.b}, 0.55)`,
                       }}
@@ -1590,15 +1798,12 @@ function EditMusicCardModal({
                   </div>
 
                   <div className="flex items-center gap-3 rounded-2xl border border-white/15 bg-white/[0.06] p-2.5">
-                    <div
-                      aria-hidden="true"
-                      className={cn(
-                        "flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br text-white",
-                        draftTopTrack.albumColor
-                      )}
-                    >
-                      <Music2 className="h-4 w-4" strokeWidth={1.5} />
-                    </div>
+                    <TrackArtworkTile
+                      artworkUrl={draftTopTrack.artworkUrl}
+                      albumColor={draftTopTrack.albumColor}
+                      title={draftTopTrack.title}
+                      sizeClass="h-10 w-10"
+                    />
                     <div className="min-w-0">
                       <p className="truncate text-sm font-bold text-white">
                         {draftTopTrack.title.trim() || "Your Top Track"}
@@ -1622,6 +1827,7 @@ function EditMusicCardModal({
                           >
                             <SpinningMusicDisc
                               albumColor={track.albumColor}
+                              artworkUrl={track.artworkUrl}
                               reducedMotion={prefersReducedMotion}
                             />
                             <span className="max-w-[140px] truncate">
@@ -1631,42 +1837,483 @@ function EditMusicCardModal({
                         ))}
                     </div>
                   )}
-
-                  {draftTags.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5">
-                      {draftTags.map((tag) => (
-                        <span
-                          key={tag}
-                          className="rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 text-xs font-medium text-zinc-100"
-                        >
-                          #{tag}
-                        </span>
-                      ))}
-                    </div>
-                  )}
                 </div>
               </div>
             </div>
 
-            {spotifyConnected && syncedTracks.length > 0 && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3">
-                <span className="text-xs font-medium text-emerald-950">
-                  Pull your synced Spotify top tracks and listening aura into
-                  this card.
-                </span>
-                <button
-                  type="button"
-                  onClick={handleImportSpotify}
-                  className={cn(
-                    "inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-[#147D39] px-4 text-xs font-semibold text-white transition hover:bg-[#0F642C]",
-                    focusRingClasses
-                  )}
+            {/* Instant Song & Artist Search + Spotify Link Paste */}
+            <div className="space-y-3">
+              <div>
+                <label
+                  htmlFor="music-card-song-search"
+                  className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-zinc-900"
                 >
-                  <SpotifyIcon className="h-3.5 w-3.5" />
-                  <span>Import from Spotify</span>
-                </button>
+                  <Search
+                    aria-hidden="true"
+                    className="h-3.5 w-3.5 text-[#7B1113]"
+                    strokeWidth={1.75}
+                  />
+                  <span>Search songs or paste a Spotify song link</span>
+                </label>
+                <div className="relative">
+                  <input
+                    ref={searchInputRef}
+                    id="music-card-song-search"
+                    type="search"
+                    value={songQuery}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSongQuery(val);
+                      if (val.trim().length < 2) {
+                        setSearchResults([]);
+                        setSearchSource(null);
+                        setSearchError(null);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void runSongSearch(songQuery);
+                      }
+                    }}
+                    placeholder="Search TJ Monterde, BINI, NIKI, or paste open.spotify.com/track/..."
+                    className={cn(
+                      "min-h-[44px] w-full rounded-xl border border-zinc-400 bg-zinc-50 pr-11 pl-3.5 text-base text-zinc-950 placeholder:text-zinc-600 focus-visible:border-zinc-950 focus-visible:bg-white sm:text-sm",
+                      focusRingClasses
+                    )}
+                  />
+                  {searching ? (
+                    <Loader2
+                      aria-hidden="true"
+                      className="pointer-events-none absolute top-1/2 right-3 h-4 w-4 -translate-y-1/2 animate-spin text-zinc-600"
+                      strokeWidth={1.5}
+                    />
+                  ) : songQuery ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSongQuery("");
+                        setSearchResults([]);
+                        setSearchSource(null);
+                        setSearchError(null);
+                      }}
+                      aria-label="Clear song search"
+                      className={cn(
+                        "absolute top-1/2 right-0.5 inline-flex h-11 w-11 min-h-[44px] min-w-[44px] -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-zinc-700 hover:bg-zinc-200/60",
+                        focusRingClasses
+                      )}
+                    >
+                      <X aria-hidden="true" className="h-4 w-4" strokeWidth={1.5} />
+                    </button>
+                  ) : null}
+                </div>
+                <p className="mt-1 inline-flex items-center gap-1 text-xs text-zinc-600">
+                  <Link2 aria-hidden="true" className="h-3.5 w-3.5" strokeWidth={1.5} />
+                  <span>
+                    Instant cover art, exact duration, and 30-second audio previews.
+                  </span>
+                </p>
               </div>
-            )}
+
+              {searchError && (
+                <p
+                  role="alert"
+                  className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-900"
+                >
+                  {searchError}
+                </p>
+              )}
+
+              {searchResults.length > 0 && (
+                <div className="divide-y divide-zinc-200 rounded-2xl border border-zinc-200 bg-zinc-50">
+                  <div className="flex items-center justify-between px-3.5 py-2 text-xs font-semibold text-zinc-700">
+                    <span>
+                      {searchSource === "spotify-oembed"
+                        ? "Matched from Spotify link"
+                        : "Search results"}
+                    </span>
+                    <span className="tabular-nums">{searchResults.length} found</span>
+                  </div>
+                  {searchResults.map((track) => {
+                    const previewKey = `search-${track.id}`;
+                    const isTrackPlaying = playingKey === previewKey;
+                    const isTrackLoading = loadingPreviewKey === previewKey;
+                    const isTop =
+                      draftTopTrack.title.toLowerCase() ===
+                        track.title.toLowerCase() &&
+                      draftTopTrack.artist.toLowerCase() ===
+                        track.artist.toLowerCase();
+                    const isAdded = draftFavorites.some(
+                      (item) =>
+                        item.title.toLowerCase() === track.title.toLowerCase() &&
+                        item.artist.toLowerCase() === track.artist.toLowerCase()
+                    );
+
+                    return (
+                      <div
+                        key={track.id}
+                        className="flex flex-col gap-2.5 px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between"
+                      >
+                        <div className="flex min-w-0 items-center gap-3">
+                          <TrackArtworkTile
+                            artworkUrl={track.artworkUrl}
+                            albumColor={track.albumColor}
+                            title={track.title}
+                            sizeClass="h-11 w-11"
+                          />
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-semibold text-zinc-950">
+                              {track.title}
+                            </p>
+                            <p className="truncate text-xs text-zinc-700 tabular-nums">
+                              {track.artist} · {track.duration}
+                              {track.genre ? ` · ${track.genre}` : ""}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={isTrackLoading}
+                            aria-pressed={isTrackPlaying}
+                            aria-label={
+                              isTrackPlaying
+                                ? `Pause preview of ${track.title}`
+                                : `Preview ${track.title}`
+                            }
+                            onClick={() =>
+                              onTogglePreview({
+                                key: previewKey,
+                                title: track.title,
+                                artist: track.artist,
+                                previewUrl: track.previewUrl,
+                              })
+                            }
+                            className={cn(
+                              "inline-flex h-10 w-10 min-h-[40px] min-w-[40px] cursor-pointer items-center justify-center rounded-full border border-zinc-300 bg-white text-zinc-950 transition hover:bg-zinc-100",
+                              focusRingClasses
+                            )}
+                          >
+                            {isTrackLoading ? (
+                              <Loader2
+                                aria-hidden="true"
+                                className="h-3.5 w-3.5 animate-spin"
+                                strokeWidth={1.75}
+                              />
+                            ) : isTrackPlaying ? (
+                              <Pause
+                                aria-hidden="true"
+                                className="h-3.5 w-3.5"
+                                strokeWidth={1.75}
+                              />
+                            ) : (
+                              <Play
+                                aria-hidden="true"
+                                className="ml-0.5 h-3.5 w-3.5"
+                                strokeWidth={1.75}
+                              />
+                            )}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleSetAsTopTrack(track)}
+                            className={cn(
+                              "inline-flex min-h-[40px] cursor-pointer items-center gap-1 rounded-full px-3 text-xs font-semibold transition",
+                              focusRingClasses,
+                              isTop
+                                ? "bg-zinc-950 text-white"
+                                : "border border-zinc-300 bg-white text-zinc-950 hover:bg-zinc-100"
+                            )}
+                          >
+                            {isTop && (
+                              <Check
+                                aria-hidden="true"
+                                className="h-3.5 w-3.5"
+                                strokeWidth={2}
+                              />
+                            )}
+                            <span>Top Track</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={isAdded}
+                            onClick={() => handleAddToOnRepeat(track)}
+                            className={cn(
+                              "inline-flex min-h-[40px] cursor-pointer items-center gap-1 rounded-full px-3 text-xs font-semibold transition disabled:cursor-default",
+                              focusRingClasses,
+                              isAdded
+                                ? "border border-emerald-300 bg-emerald-50 text-emerald-900"
+                                : "bg-[#7B1113] text-white hover:bg-[#5E0D0F]"
+                            )}
+                          >
+                            {isAdded ? (
+                              <>
+                                <Check
+                                  aria-hidden="true"
+                                  className="h-3.5 w-3.5"
+                                  strokeWidth={2}
+                                />
+                                <span>Added</span>
+                              </>
+                            ) : (
+                              <span>+ Repeat</span>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Selected Tracks Summary */}
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-zinc-900">
+                  Your Rotation ({draftFavorites.length}/4 On Repeat)
+                </span>
+                <span className="text-xs text-zinc-600">
+                  Need 1 Top + 2 On Repeat to unlock matches
+                </span>
+              </div>
+
+              <div className="rounded-2xl border border-zinc-200 bg-zinc-50/80 p-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <TrackArtworkTile
+                      artworkUrl={draftTopTrack.artworkUrl}
+                      albumColor={draftTopTrack.albumColor}
+                      title={draftTopTrack.title}
+                      sizeClass="h-10 w-10"
+                    />
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-[#7B1113]">
+                        Top Track
+                      </p>
+                      <p className="truncate text-sm font-semibold text-zinc-950">
+                        {draftTopTrack.title || "Select a Top Track above"}
+                      </p>
+                      <p className="truncate text-xs text-zinc-700 tabular-nums">
+                        {draftTopTrack.artist} · {draftTopTrack.duration}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {draftFavorites.length > 0 && (
+                <div className="divide-y divide-zinc-200 rounded-2xl border border-zinc-200 bg-white">
+                  {draftFavorites.map((track, index) => (
+                    <div
+                      key={track.id}
+                      className="flex items-center justify-between gap-2 px-3 py-2"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <TrackArtworkTile
+                          artworkUrl={track.artworkUrl}
+                          albumColor={track.albumColor}
+                          title={track.title || `Track ${index + 1}`}
+                          sizeClass="h-9 w-9"
+                        />
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-semibold text-zinc-950">
+                            {track.title || `Track ${index + 1}`}
+                          </p>
+                          <p className="truncate text-xs text-zinc-700 tabular-nums">
+                            {track.artist || "Artist"} · {track.duration}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveFavoriteTrack(track.id)}
+                        aria-label={`Remove ${track.title || `track ${index + 1}`}`}
+                        className={cn(
+                          "inline-flex h-11 w-11 min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-full text-zinc-700 transition hover:bg-rose-50 hover:text-[#7B1113]",
+                          focusRingClasses
+                        )}
+                      >
+                        <Trash2
+                          aria-hidden="true"
+                          className="h-4 w-4"
+                          strokeWidth={1.5}
+                        />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Collapsible Manual Edit / Color Swatches */}
+              <button
+                type="button"
+                aria-expanded={showManualEditor}
+                onClick={() => setShowManualEditor((prev) => !prev)}
+                className={cn(
+                  "inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-semibold text-zinc-800 transition hover:bg-zinc-100",
+                  focusRingClasses
+                )}
+              >
+                {showManualEditor ? (
+                  <ChevronUp aria-hidden="true" className="h-4 w-4" strokeWidth={1.5} />
+                ) : (
+                  <ChevronDown aria-hidden="true" className="h-4 w-4" strokeWidth={1.5} />
+                )}
+                <span>Edit track text or disc colors manually</span>
+              </button>
+
+              {showManualEditor && (
+                <div className="space-y-3 rounded-2xl border border-zinc-200 bg-zinc-50 p-4">
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-[1fr_1fr_92px]">
+                    <input
+                      type="text"
+                      maxLength={80}
+                      value={draftTopTrack.title}
+                      aria-label="Top track title"
+                      onChange={(e) =>
+                        setDraftTopTrack((prev) => ({
+                          ...prev,
+                          title: e.target.value,
+                        }))
+                      }
+                      placeholder="Top track title"
+                      className={cn(
+                        "min-h-[44px] rounded-xl border border-zinc-400 bg-white px-3 text-base text-zinc-950 sm:text-sm",
+                        focusRingClasses
+                      )}
+                    />
+                    <input
+                      type="text"
+                      maxLength={80}
+                      value={draftTopTrack.artist}
+                      aria-label="Top track artist"
+                      onChange={(e) =>
+                        setDraftTopTrack((prev) => ({
+                          ...prev,
+                          artist: e.target.value,
+                        }))
+                      }
+                      placeholder="Artist"
+                      className={cn(
+                        "min-h-[44px] rounded-xl border border-zinc-400 bg-white px-3 text-base text-zinc-950 sm:text-sm",
+                        focusRingClasses
+                      )}
+                    />
+                    <input
+                      type="text"
+                      maxLength={12}
+                      value={draftTopTrack.duration}
+                      aria-label="Top track duration"
+                      onChange={(e) =>
+                        setDraftTopTrack((prev) => ({
+                          ...prev,
+                          duration: e.target.value,
+                        }))
+                      }
+                      placeholder="3:30"
+                      className={cn(
+                        "min-h-[44px] rounded-xl border border-zinc-400 bg-white px-3 text-base text-zinc-950 tabular-nums sm:text-sm",
+                        focusRingClasses
+                      )}
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {ALBUM_COLOR_PRESETS.map((preset) => {
+                      const active = draftTopTrack.albumColor === preset.gradient;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          aria-pressed={active}
+                          aria-label={`Top track color: ${preset.label}`}
+                          onClick={() =>
+                            setDraftTopTrack((prev) => ({
+                              ...prev,
+                              albumColor: preset.gradient,
+                            }))
+                          }
+                          className={cn(
+                            "flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-gradient-to-br transition",
+                            preset.gradient,
+                            focusRingClasses,
+                            active
+                              ? "ring-2 ring-zinc-950 ring-offset-2"
+                              : "opacity-80 hover:opacity-100"
+                          )}
+                        >
+                          {active && (
+                            <Check
+                              aria-hidden="true"
+                              className="h-3.5 w-3.5 text-white"
+                              strokeWidth={2.5}
+                            />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {draftFavorites.map((track, idx) => (
+                    <div
+                      key={`manual-${track.id}`}
+                      className="grid grid-cols-1 gap-2 border-t border-zinc-200 pt-2.5 sm:grid-cols-[1fr_1fr_92px]"
+                    >
+                      <input
+                        type="text"
+                        maxLength={80}
+                        value={track.title}
+                        aria-label={`On Repeat track ${idx + 1} title`}
+                        onChange={(e) =>
+                          handleUpdateFavoriteTrack(track.id, {
+                            title: e.target.value,
+                          })
+                        }
+                        placeholder="Title"
+                        className={cn(
+                          "min-h-[44px] rounded-xl border border-zinc-400 bg-white px-3 text-base text-zinc-950 sm:text-sm",
+                          focusRingClasses
+                        )}
+                      />
+                      <input
+                        type="text"
+                        maxLength={80}
+                        value={track.artist}
+                        aria-label={`On Repeat track ${idx + 1} artist`}
+                        onChange={(e) =>
+                          handleUpdateFavoriteTrack(track.id, {
+                            artist: e.target.value,
+                          })
+                        }
+                        placeholder="Artist"
+                        className={cn(
+                          "min-h-[44px] rounded-xl border border-zinc-400 bg-white px-3 text-base text-zinc-950 sm:text-sm",
+                          focusRingClasses
+                        )}
+                      />
+                      <input
+                        type="text"
+                        maxLength={12}
+                        value={track.duration}
+                        aria-label={`On Repeat track ${idx + 1} duration`}
+                        onChange={(e) =>
+                          handleUpdateFavoriteTrack(track.id, {
+                            duration: e.target.value,
+                          })
+                        }
+                        placeholder="3:30"
+                        className={cn(
+                          "min-h-[44px] rounded-xl border border-zinc-400 bg-white px-3 text-base text-zinc-950 tabular-nums sm:text-sm",
+                          focusRingClasses
+                        )}
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
 
             {/* Card Glow Theme */}
             <fieldset>
@@ -1739,277 +2386,6 @@ function EditMusicCardModal({
               />
             </label>
 
-            {/* Top Track */}
-            <fieldset className="space-y-3 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-4">
-              <legend className="px-1 text-xs font-semibold text-zinc-900">
-                Top Track
-              </legend>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <label className="block">
-                  <span className="mb-1 block text-xs font-medium text-zinc-800">
-                    Song Title
-                  </span>
-                  <input
-                    type="text"
-                    required
-                    maxLength={80}
-                    value={draftTopTrack.title}
-                    onChange={(e) =>
-                      setDraftTopTrack((prev) => ({
-                        ...prev,
-                        title: e.target.value,
-                      }))
-                    }
-                    placeholder="e.g. Palagi"
-                    className={cn(
-                      "min-h-[44px] w-full rounded-xl border border-zinc-400 bg-white px-3 py-2 text-base text-zinc-950 placeholder:text-zinc-600 sm:text-sm",
-                      focusRingClasses
-                    )}
-                  />
-                </label>
-                <label className="block">
-                  <span className="mb-1 block text-xs font-medium text-zinc-800">
-                    Artist
-                  </span>
-                  <input
-                    type="text"
-                    required
-                    maxLength={80}
-                    value={draftTopTrack.artist}
-                    onChange={(e) =>
-                      setDraftTopTrack((prev) => ({
-                        ...prev,
-                        artist: e.target.value,
-                      }))
-                    }
-                    placeholder="e.g. TJ Monterde"
-                    className={cn(
-                      "min-h-[44px] w-full rounded-xl border border-zinc-400 bg-white px-3 py-2 text-base text-zinc-950 placeholder:text-zinc-600 sm:text-sm",
-                      focusRingClasses
-                    )}
-                  />
-                </label>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-[120px_1fr]">
-                <label className="block">
-                  <span className="mb-1 block text-xs font-medium text-zinc-800">
-                    Duration
-                  </span>
-                  <input
-                    type="text"
-                    maxLength={12}
-                    value={draftTopTrack.duration}
-                    onChange={(e) =>
-                      setDraftTopTrack((prev) => ({
-                        ...prev,
-                        duration: e.target.value,
-                      }))
-                    }
-                    placeholder="3:38"
-                    className={cn(
-                      "min-h-[44px] w-full rounded-xl border border-zinc-400 bg-white px-3 py-2 text-base text-zinc-950 tabular-nums placeholder:text-zinc-600 sm:text-sm",
-                      focusRingClasses
-                    )}
-                  />
-                </label>
-
-                <div>
-                  <span className="mb-1 block text-xs font-medium text-zinc-800">
-                    Cover Gradient
-                  </span>
-                  <div className="flex min-h-[44px] flex-wrap items-center gap-2">
-                    {ALBUM_COLOR_PRESETS.map((preset) => {
-                      const active =
-                        draftTopTrack.albumColor === preset.gradient;
-                      return (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          aria-pressed={active}
-                          aria-label={preset.label}
-                          title={preset.label}
-                          onClick={() => {
-                            playAsmrSfx("tap");
-                            setDraftTopTrack((prev) => ({
-                              ...prev,
-                              albumColor: preset.gradient,
-                            }));
-                          }}
-                          className={cn(
-                            "flex h-9 w-9 cursor-pointer items-center justify-center rounded-full bg-gradient-to-br transition",
-                            preset.gradient,
-                            focusRingClasses,
-                            active
-                              ? "ring-2 ring-zinc-950 ring-offset-2"
-                              : "opacity-80 hover:opacity-100"
-                          )}
-                        >
-                          {active && (
-                            <Check
-                              aria-hidden="true"
-                              className="h-4 w-4 text-white"
-                              strokeWidth={2.5}
-                            />
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-            </fieldset>
-
-            {/* On Repeat Tracks */}
-            <div className="space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-zinc-900">
-                  On Repeat Tracks ({draftFavorites.length}/4)
-                </span>
-                {draftFavorites.length < 4 && (
-                  <button
-                    type="button"
-                    onClick={handleAddFavoriteTrack}
-                    className={cn(
-                      "inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-full border border-zinc-400 bg-white px-3.5 text-xs font-semibold text-zinc-950 transition hover:bg-zinc-50",
-                      focusRingClasses
-                    )}
-                  >
-                    <Plus
-                      aria-hidden="true"
-                      className="h-3.5 w-3.5"
-                      strokeWidth={1.75}
-                    />
-                    <span>Add track</span>
-                  </button>
-                )}
-              </div>
-
-              {draftFavorites.length === 0 ? (
-                <p className="rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-3 text-xs text-zinc-700">
-                  No On Repeat tracks yet. Add up to 4 songs to show as spinning
-                  discs on your card.
-                </p>
-              ) : (
-                <div className="space-y-3">
-                  {draftFavorites.map((track, index) => (
-                    <div
-                      key={track.id}
-                      className="space-y-2.5 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-3.5"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-zinc-800">
-                          Track {index + 1}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveFavoriteTrack(track.id)}
-                          aria-label={`Remove track ${index + 1}`}
-                          className={cn(
-                            "inline-flex h-11 w-11 min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full text-zinc-700 transition hover:bg-rose-50 hover:text-[#7B1113]",
-                            focusRingClasses
-                          )}
-                        >
-                          <Trash2
-                            aria-hidden="true"
-                            className="h-4 w-4"
-                            strokeWidth={1.5}
-                          />
-                        </button>
-                      </div>
-
-                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-[1fr_1fr_92px]">
-                        <input
-                          type="text"
-                          maxLength={80}
-                          value={track.title}
-                          aria-label={`Track ${index + 1} title`}
-                          onChange={(e) =>
-                            handleUpdateFavoriteTrack(track.id, {
-                              title: e.target.value,
-                            })
-                          }
-                          placeholder="Song title"
-                          className={cn(
-                            "min-h-[44px] w-full rounded-xl border border-zinc-400 bg-white px-3 py-2 text-base text-zinc-950 placeholder:text-zinc-600 sm:text-sm",
-                            focusRingClasses
-                          )}
-                        />
-                        <input
-                          type="text"
-                          maxLength={80}
-                          value={track.artist}
-                          aria-label={`Track ${index + 1} artist`}
-                          onChange={(e) =>
-                            handleUpdateFavoriteTrack(track.id, {
-                              artist: e.target.value,
-                            })
-                          }
-                          placeholder="Artist"
-                          className={cn(
-                            "min-h-[44px] w-full rounded-xl border border-zinc-400 bg-white px-3 py-2 text-base text-zinc-950 placeholder:text-zinc-600 sm:text-sm",
-                            focusRingClasses
-                          )}
-                        />
-                        <input
-                          type="text"
-                          maxLength={12}
-                          value={track.duration}
-                          aria-label={`Track ${index + 1} duration`}
-                          onChange={(e) =>
-                            handleUpdateFavoriteTrack(track.id, {
-                              duration: e.target.value,
-                            })
-                          }
-                          placeholder="3:30"
-                          className={cn(
-                            "min-h-[44px] w-full rounded-xl border border-zinc-400 bg-white px-3 py-2 text-base text-zinc-950 tabular-nums placeholder:text-zinc-600 sm:text-sm",
-                            focusRingClasses
-                          )}
-                        />
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2">
-                        {ALBUM_COLOR_PRESETS.map((preset) => {
-                          const active = track.albumColor === preset.gradient;
-                          return (
-                            <button
-                              key={preset.id}
-                              type="button"
-                              aria-pressed={active}
-                              aria-label={`Track ${index + 1} disc color: ${preset.label}`}
-                              onClick={() => {
-                                playAsmrSfx("tap");
-                                handleUpdateFavoriteTrack(track.id, {
-                                  albumColor: preset.gradient,
-                                });
-                              }}
-                              className={cn(
-                                "flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-gradient-to-br transition",
-                                preset.gradient,
-                                focusRingClasses,
-                                active
-                                  ? "ring-2 ring-zinc-950 ring-offset-2"
-                                  : "opacity-80 hover:opacity-100"
-                              )}
-                            >
-                              {active && (
-                                <Check
-                                  aria-hidden="true"
-                                  className="h-3.5 w-3.5 text-white"
-                                  strokeWidth={2.5}
-                                />
-                              )}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
             {/* Vibe Tags */}
             <div className="space-y-2.5">
               <div className="flex items-center justify-between gap-2">
@@ -2079,16 +2455,11 @@ function EditMusicCardModal({
                   type="button"
                   onClick={handleAddCustomTag}
                   className={cn(
-                    "inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1 rounded-xl bg-zinc-950 px-4 text-xs font-semibold text-white transition hover:bg-zinc-800",
+                    "inline-flex min-h-[44px] shrink-0 cursor-pointer items-center justify-center rounded-xl bg-zinc-950 px-4 text-xs font-semibold text-white transition hover:bg-zinc-800",
                     focusRingClasses
                   )}
                 >
-                  <Plus
-                    aria-hidden="true"
-                    className="h-3.5 w-3.5"
-                    strokeWidth={1.75}
-                  />
-                  <span>Add</span>
+                  Add
                 </button>
               </div>
             </div>
@@ -2103,7 +2474,6 @@ function EditMusicCardModal({
             )}
           </div>
 
-          {/* Sticky Footer */}
           <div className="flex items-center justify-end gap-2.5 border-t border-zinc-200 bg-zinc-50 px-5 py-3.5">
             <button
               type="button"
@@ -2147,311 +2517,317 @@ export function MusicTwinExperience() {
     getStoredProfile,
     () => null
   );
-  const activeProfile = storedProfile ?? DEMO_USER_PROFILE;
 
-  const [spotifyStatus, setSpotifyStatus] = useState<SpotifyStatusState>({
-    loaded: false,
-    configured: false,
-    connected: false,
-    redirectUri: "",
-    displayName: null,
-    topArtists: [],
-    topTracks: [],
-    listeningAura: null,
-  });
-  const [spotifyBusy, setSpotifyBusy] = useState(false);
-  const [spotifyFeedback, setSpotifyFeedback] =
-    useState<SpotifyFeedbackState | null>(null);
+  const [viewerProfile, setViewerProfile] = useState<UserProfile | null>(null);
+  const activeProfile = viewerProfile ?? storedProfile ?? DEMO_USER_PROFILE;
+
+  const [twins, setTwins] = useState<MusicTwinProfile[]>([]);
+  const [twinsLoaded, setTwinsLoaded] = useState(false);
+  const [twinsUnlocked, setTwinsUnlocked] = useState(false);
+  const [twinsError, setTwinsError] = useState<string | null>(null);
+
+  const [lastfmInput, setLastfmInput] = useState("");
+  const [lastfmBusy, setLastfmBusy] = useState(false);
+  const [lastfmFeedback, setLastfmFeedback] =
+    useState<LastfmFeedbackState | null>(null);
 
   const [filterTab, setFilterTab] = useState<FilterTab>("all");
   const [searchQuery, setSearchQuery] = useState("");
-  const [playingTwinId, setPlayingTwinId] = useState<string | null>(null);
-  const [connectedTwins, setConnectedTwins] = useState<Record<string, boolean>>(
-    () => {
-      const initial: Record<string, boolean> = {};
-      for (const twin of SEED_MUSIC_TWINS) {
-        initial[twin.id] = twin.connected;
-      }
-      return initial;
-    }
-  );
   const [liveAnnouncement, setLiveAnnouncement] = useState("");
   const [selectedTwin, setSelectedTwin] = useState<MusicTwinProfile | null>(
     null
   );
   const [isEditCardOpen, setIsEditCardOpen] = useState(false);
 
-  // Sync real Spotify OAuth status and handle redirect query params on mount
+  // Real 30-second audio preview playback state
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [playingKey, setPlayingKey] = useState<string | null>(null);
+  const [loadingPreviewKey, setLoadingPreviewKey] = useState<string | null>(
+    null
+  );
+
   useEffect(() => {
-    let cancelled = false;
+    const audio = new Audio();
+    audio.preload = "none";
+    audioRef.current = audio;
 
-    const url = new URL(window.location.href);
-    const resultParam = url.searchParams.get("spotify");
-    if (resultParam) {
-      url.searchParams.delete("spotify");
-      window.history.replaceState(null, "", url.pathname + url.search + url.hash);
-    }
+    const handleEnded = () => {
+      setPlayingKey(null);
+    };
+    const handleError = () => {
+      setPlayingKey(null);
+      setLoadingPreviewKey(null);
+      setLiveAnnouncement("Audio preview unavailable for this track.");
+    };
 
-    async function loadSpotifyStatus() {
-      try {
-        const res = await fetch("/api/music/spotify/status", {
-          cache: "no-store",
-        });
-        const data = (await res.json()) as SpotifyStatusApiResponse;
-        if (cancelled) return;
-
-        if (data.profile) {
-          saveStoredProfile(data.profile);
-        }
-
-        const nextConnected = Boolean(data.connected);
-        const nextConfigured = Boolean(data.configured);
-        const nextRedirectUri =
-          data.redirectUri ||
-          `${window.location.origin}/api/music/spotify/callback`;
-
-        setSpotifyStatus({
-          loaded: true,
-          configured: nextConfigured,
-          connected: nextConnected,
-          redirectUri: nextRedirectUri,
-          displayName: data.spotifyDisplayName ?? null,
-          topArtists: Array.isArray(data.topArtists) ? data.topArtists : [],
-          topTracks: Array.isArray(data.topTracks) ? data.topTracks : [],
-          listeningAura: data.listeningAura ?? null,
-        });
-
-        if (resultParam === "connected" && nextConnected) {
-          setSpotifyFeedback({
-            kind: "success",
-            title: "Spotify connected",
-            message:
-              "Your real Spotify top tracks and listening aura are synced. Match percentages are now unlocked.",
-          });
-          setLiveAnnouncement("Spotify connected. Match percentages unlocked.");
-        } else if (resultParam === "cancelled") {
-          setSpotifyFeedback({
-            kind: "error",
-            title: "Spotify connection cancelled",
-            message:
-              "You cancelled the Spotify sign-in request. Connect anytime to unlock match percentages.",
-          });
-        } else if (resultParam === "not_configured") {
-          setSpotifyFeedback({
-            kind: "setup",
-            title: "Spotify Developer keys required",
-            message: `Add SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET to your .env.local file and register ${nextRedirectUri} in your Spotify Developer Dashboard.`,
-          });
-        } else if (resultParam === "error") {
-          setSpotifyFeedback({
-            kind: "error",
-            title: "Could not connect Spotify",
-            message:
-              "Something went wrong during Spotify sign-in. Make sure your redirect URI matches and try again.",
-          });
-        }
-      } catch {
-        if (!cancelled) {
-          setSpotifyStatus((prev) => ({
-            ...prev,
-            loaded: true,
-            redirectUri: `${window.location.origin}/api/music/spotify/callback`,
-          }));
-        }
-      }
-    }
-
-    void loadSpotifyStatus();
+    audio.addEventListener("ended", handleEnded);
+    audio.addEventListener("error", handleError);
 
     return () => {
-      cancelled = true;
+      audio.pause();
+      audio.src = "";
+      audio.removeEventListener("ended", handleEnded);
+      audio.removeEventListener("error", handleError);
+      audioRef.current = null;
     };
   }, []);
 
-  const spotifyConnected = spotifyStatus.loaded
-    ? spotifyStatus.connected
-    : activeProfile.connectedMusicProviders.includes("spotify");
+  const fetchTwins = useCallback(async () => {
+    try {
+      const res = await fetch("/api/music/twins", { cache: "no-store" });
+      const data = (await res.json()) as MusicTwinsApiResponse;
+      if (!res.ok || !data.ok) {
+        setTwinsError(data.error ?? "Unable to load Music Twins.");
+        return;
+      }
+      if (data.viewerProfile) {
+        setViewerProfile(data.viewerProfile);
+        saveStoredProfile(data.viewerProfile);
+        if (data.viewerProfile.musicCard?.lastfmUsername) {
+          setLastfmInput(data.viewerProfile.musicCard.lastfmUsername);
+        }
+      }
+      setTwinsUnlocked(Boolean(data.unlocked));
+      setTwins(Array.isArray(data.twins) ? data.twins : []);
+      setTwinsError(null);
+    } catch {
+      setTwinsError("Network error while loading Music Twins.");
+    } finally {
+      setTwinsLoaded(true);
+    }
+  }, []);
 
-  const syncedTracks = useMemo(
-    () =>
-      spotifyStatus.topTracks.length > 0
-        ? spotifyStatus.topTracks
-        : activeProfile.topTracks ?? [],
-    [spotifyStatus.topTracks, activeProfile.topTracks]
-  );
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (!cancelled) {
+        void fetchTwins();
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [fetchTwins]);
 
   const userMusicCard = useMemo(
-    () =>
-      buildDefaultMusicCard(
-        activeProfile,
-        spotifyStatus.listeningAura,
-        syncedTracks
-      ),
-    [activeProfile, spotifyStatus.listeningAura, syncedTracks]
+    () => buildDefaultMusicCard(activeProfile),
+    [activeProfile]
   );
 
-  const matchSourceTracks = useMemo(
-    () =>
-      syncedTracks.length > 0
-        ? syncedTracks
-        : formatMusicCardTrackStrings(userMusicCard),
-    [syncedTracks, userMusicCard]
+  const matchesUnlocked =
+    twinsUnlocked || isMusicCardSetupComplete(activeProfile);
+  const setupFavoriteCount = activeProfile.musicCard?.favoriteTracks?.filter(
+    (t) => t?.title?.trim()
+  ).length ?? 0;
+
+  const handleTogglePreview = useCallback(
+    async (req: PlayPreviewRequest) => {
+      const audio = audioRef.current;
+      if (!audio) return;
+
+      if (playingKey === req.key) {
+        audio.pause();
+        setPlayingKey(null);
+        setLiveAnnouncement(`Paused ${req.title}.`);
+        return;
+      }
+
+      playAsmrSfx("tap");
+      audio.pause();
+      setPlayingKey(null);
+
+      let previewUrl = req.previewUrl;
+      if (!previewUrl) {
+        setLoadingPreviewKey(req.key);
+        try {
+          const res = await fetch(
+            `/api/music/search?q=${encodeURIComponent(`${req.title} ${req.artist}`)}`,
+            { cache: "no-store" }
+          );
+          const data = (await res.json()) as {
+            ok?: boolean;
+            results?: MusicSearchResult[];
+          };
+          previewUrl = data.results?.find((item) => Boolean(item.previewUrl))?.previewUrl;
+        } catch {
+          previewUrl = undefined;
+        } finally {
+          setLoadingPreviewKey(null);
+        }
+      }
+
+      if (!previewUrl) {
+        setLiveAnnouncement(`No 30-second audio preview found for ${req.title}.`);
+        return;
+      }
+
+      try {
+        audio.src = previewUrl;
+        await audio.play();
+        setPlayingKey(req.key);
+        setLiveAnnouncement(`Playing preview of ${req.title} by ${req.artist}.`);
+      } catch {
+        setPlayingKey(null);
+        setLiveAnnouncement(`Could not play preview of ${req.title}.`);
+      }
+    },
+    [playingKey]
   );
 
-  const twinMatchScores = useMemo(() => {
-    const scores: Record<string, number | null> = {};
-    for (const twin of SEED_MUSIC_TWINS) {
-      scores[twin.id] = computeDynamicMatchPercent(
-        twin,
-        activeProfile,
-        spotifyConnected,
-        matchSourceTracks
-      );
-    }
-    return scores;
-  }, [activeProfile, spotifyConnected, matchSourceTracks]);
-
-  function handleConnectSpotify() {
-    playAsmrSfx("select");
-    if (spotifyStatus.loaded && !spotifyStatus.configured) {
-      const callbackUrl =
-        spotifyStatus.redirectUri ||
-        `${window.location.origin}/api/music/spotify/callback`;
-      setSpotifyFeedback({
-        kind: "setup",
-        title: "Spotify Developer keys required",
-        message: `Add SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET to your .env.local file and register ${callbackUrl} in your Spotify Developer Dashboard.`,
+  async function handleSyncLastfm(event?: React.FormEvent) {
+    if (event) event.preventDefault();
+    const trimmed = lastfmInput.trim();
+    if (!trimmed) {
+      setLastfmFeedback({
+        kind: "error",
+        title: "Username required",
+        message: "Enter your Last.fm username to pull your real top tracks.",
       });
-      setLiveAnnouncement(
-        "Spotify OAuth is not configured yet. Add Spotify Developer keys to .env.local."
-      );
       return;
     }
 
-    setSpotifyBusy(true);
-    setSpotifyFeedback(null);
-    window.location.assign(
-      new URL("/api/music/spotify/connect", window.location.origin).toString()
-    );
-  }
-
-  async function handleDisconnectSpotify() {
     playAsmrSfx("select");
-    setSpotifyBusy(true);
-    setSpotifyFeedback(null);
+    setLastfmBusy(true);
+    setLastfmFeedback(null);
 
     try {
-      const res = await fetch("/api/music/spotify/status", {
-        method: "DELETE",
+      const res = await fetch("/api/music/lastfm/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: trimmed }),
       });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        setupRequired?: boolean;
+        profile?: UserProfile;
+        error?: string;
+      };
+
+      if (!res.ok || !data.ok || !data.profile) {
+        setLastfmFeedback({
+          kind: data.setupRequired ? "setup" : "error",
+          title: data.setupRequired
+            ? "Last.fm API key needed"
+            : "Could not sync Last.fm",
+          message: data.error ?? "Please verify your username and try again.",
+        });
+        return;
+      }
+
+      setViewerProfile(data.profile);
+      saveStoredProfile(data.profile);
+      setLastfmFeedback({
+        kind: "success",
+        title: "Last.fm synced",
+        message: `Updated your Music Card with real top tracks and previews from @${trimmed}.`,
+      });
+      setLiveAnnouncement("Last.fm synced. Music Twin matches unlocked.");
+      void fetchTwins();
+    } catch {
+      setLastfmFeedback({
+        kind: "error",
+        title: "Network error",
+        message: "Could not reach Last.fm right now. Please try again.",
+      });
+    } finally {
+      setLastfmBusy(false);
+    }
+  }
+
+  async function handleUnlinkLastfm() {
+    playAsmrSfx("tap");
+    setLastfmBusy(true);
+    setLastfmFeedback(null);
+
+    try {
+      const res = await fetch("/api/music/lastfm/sync", { method: "DELETE" });
       const data = (await res.json()) as {
         ok?: boolean;
         profile?: UserProfile | null;
         error?: string;
       };
-
       if (!res.ok || !data.ok) {
-        setSpotifyFeedback({
+        setLastfmFeedback({
           kind: "error",
-          title: "Could not disconnect Spotify",
-          message: data.error ?? "Please try again in a moment.",
+          title: "Could not unlink Last.fm",
+          message: data.error ?? "Please try again.",
         });
-        setSpotifyBusy(false);
         return;
       }
-
       if (data.profile) {
+        setViewerProfile(data.profile);
         saveStoredProfile(data.profile);
-      } else if (storedProfile) {
-        saveStoredProfile({
-          ...storedProfile,
-          connectedMusicProviders: [],
-        });
       }
-
-      setSpotifyStatus((prev) => ({
-        ...prev,
-        connected: false,
-        displayName: null,
-        topArtists: [],
-        topTracks: [],
-        listeningAura: null,
-      }));
-      setLiveAnnouncement("Spotify disconnected. Match percentages locked.");
+      setLastfmInput("");
+      setLastfmFeedback(null);
+      setLiveAnnouncement("Last.fm unlinked.");
+      void fetchTwins();
     } catch {
-      setSpotifyFeedback({
+      setLastfmFeedback({
         kind: "error",
-        title: "Could not disconnect Spotify",
-        message: "Network error while disconnecting Spotify. Please try again.",
+        title: "Network error",
+        message: "Could not unlink Last.fm right now.",
       });
     } finally {
-      setSpotifyBusy(false);
+      setLastfmBusy(false);
     }
   }
 
-  function handleToggleTwinConnect(twinId: string, twinName: string) {
-    playAsmrSfx("select");
-    const nextState = !connectedTwins[twinId];
-    setConnectedTwins((prev) => ({
-      ...prev,
-      [twinId]: nextState,
-    }));
-    setLiveAnnouncement(
-      nextState
-        ? `Connected with ${twinName}.`
-        : `Disconnected from ${twinName}.`
-    );
-  }
+  const handleToggleTwinConnect = useCallback(
+    async (twin: MusicTwinProfile) => {
+      playAsmrSfx("select");
+      const prevConnected = twin.connected;
+      const nextConnected = !prevConnected;
 
-  function handleTogglePreview(twinId: string, trackTitle: string) {
-    playAsmrSfx("select");
-    const nextPlaying = playingTwinId === twinId ? null : twinId;
-    setPlayingTwinId(nextPlaying);
-    setLiveAnnouncement(
-      nextPlaying ? `Previewing ${trackTitle}.` : `Paused ${trackTitle}.`
-    );
-  }
+      setTwins((prev) =>
+        prev.map((item) =>
+          item.id === twin.id ? { ...item, connected: nextConnected } : item
+        )
+      );
+      setSelectedTwin((prev) =>
+        prev && prev.id === twin.id ? { ...prev, connected: nextConnected } : prev
+      );
+      setLiveAnnouncement(
+        nextConnected
+          ? `Connected with ${twin.name}.`
+          : `Disconnected from ${twin.name}.`
+      );
 
-  function handleSelectFilter(tabId: FilterTab, label: string) {
-    playAsmrSfx("tap");
-    setFilterTab(tabId);
-    const count = SEED_MUSIC_TWINS.filter((twin) => {
-      if (tabId === "connected" && !connectedTwins[twin.id]) return false;
-      if (
-        tabId === "top90" &&
-        (!spotifyConnected || (twinMatchScores[twin.id] ?? 0) < 90)
-      ) {
-        return false;
+      if (!twin.email) return;
+
+      try {
+        const res = await fetch("/api/profile/follow", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ targetEmail: twin.email }),
+        });
+        if (!res.ok) {
+          throw new Error("Follow request failed");
+        }
+      } catch {
+        setTwins((prev) =>
+          prev.map((item) =>
+            item.id === twin.id ? { ...item, connected: prevConnected } : item
+          )
+        );
+        setSelectedTwin((prev) =>
+          prev && prev.id === twin.id
+            ? { ...prev, connected: prevConnected }
+            : prev
+        );
+        setLiveAnnouncement(`Could not update connection with ${twin.name}.`);
       }
-      const q = searchQuery.trim().toLowerCase();
-      if (!q) return true;
-      return [
-        twin.name,
-        twin.handle,
-        twin.college,
-        twin.course,
-        twin.listeningAura,
-        twin.topTrack.title,
-        twin.topTrack.artist,
-        ...twin.vibeTags,
-        ...twin.sharedTracks.map((t) => `${t.title} ${t.artist}`),
-      ]
-        .join(" ")
-        .toLowerCase()
-        .includes(q);
-    }).length;
-    setLiveAnnouncement(
-      `Showing ${count} ${count === 1 ? "Music Twin" : "Music Twins"} for ${label}.`
-    );
-  }
+    },
+    []
+  );
 
   const filteredTwins = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return SEED_MUSIC_TWINS.filter((twin) => {
-      if (filterTab === "connected" && !connectedTwins[twin.id]) return false;
+    return twins.filter((twin) => {
+      if (filterTab === "connected" && !twin.connected) return false;
       if (
         filterTab === "top90" &&
-        (!spotifyConnected || (twinMatchScores[twin.id] ?? 0) < 90)
+        (!matchesUnlocked || twin.matchPercent < 90)
       ) {
         return false;
       }
@@ -2472,11 +2848,10 @@ export function MusicTwinExperience() {
         .toLowerCase();
       return haystack.includes(q);
     });
-  }, [filterTab, searchQuery, spotifyConnected, twinMatchScores, connectedTwins]);
+  }, [filterTab, matchesUnlocked, searchQuery, twins]);
 
   return (
     <div className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-6 lg:py-8">
-      {/* Live status announcer for screen readers */}
       <p role="status" aria-live="polite" className="sr-only">
         {liveAnnouncement}
       </p>
@@ -2488,8 +2863,8 @@ export function MusicTwinExperience() {
             Music Twin
           </h1>
           <p className="mt-1.5 max-w-xl text-sm leading-relaxed text-zinc-700">
-            Connect your Spotify account to compute your listening aura and meet
-            Angelites sharing your exact rotation.
+            Search songs with real 30-second previews or sync Last.fm to share
+            your taste and match with real Angelites.
           </p>
         </div>
 
@@ -2508,32 +2883,33 @@ export function MusicTwinExperience() {
             alt={`${activeProfile.firstName} ${activeProfile.lastName}`}
             width={44}
             height={44}
-            unoptimized
+            unoptimized={shouldUnoptimizeImage(activeProfile.avatarUrl)}
             className="h-11 w-11 rounded-full object-cover ring-2 ring-zinc-300 transition group-hover:ring-[#7B1113]"
           />
         </Link>
       </header>
 
-      {/* Your Music Card & Spotify OAuth Section */}
+      {/* Your Music Card & Taste Sync Hub */}
       <section
-        aria-label="Your Music Card and Spotify Connection"
+        aria-label="Your Music Card and Music Sync"
         className="mb-8 grid grid-cols-1 gap-4 lg:grid-cols-2"
       >
         <YourMusicCard
           profile={activeProfile}
           card={userMusicCard}
-          spotifyConnected={spotifyConnected}
-          isPlaying={playingTwinId === "my-music-card"}
+          matchesUnlocked={matchesUnlocked}
+          playingKey={playingKey}
+          loadingPreviewKey={loadingPreviewKey}
           prefersReducedMotion={prefersReducedMotion}
           onEdit={() => setIsEditCardOpen(true)}
           onTogglePreview={handleTogglePreview}
         />
 
-        {/* Dark Smoked-Glass Spotify Card */}
+        {/* Dark Smoked-Glass Sync Hub Card with SynthWaveVisualizer */}
         <div
           className={cn(
             "relative flex flex-col justify-between overflow-hidden rounded-3xl border bg-[#121216] p-5 text-white shadow-lg transition sm:p-6",
-            spotifyConnected
+            matchesUnlocked
               ? "border-emerald-400/45"
               : "border-zinc-800 hover:border-zinc-700"
           )}
@@ -2542,8 +2918,8 @@ export function MusicTwinExperience() {
             aria-hidden="true"
             className={cn(
               "pointer-events-none absolute inset-0",
-              spotifyConnected
-                ? "bg-[radial-gradient(circle_at_top_right,rgba(20,125,57,0.45),transparent_62%)]"
+              matchesUnlocked
+                ? "bg-[radial-gradient(circle_at_top_right,rgba(20,125,57,0.42),transparent_62%)]"
                 : "bg-[radial-gradient(circle_at_top_right,rgba(123,17,19,0.42),transparent_62%)]"
             )}
           />
@@ -2552,20 +2928,21 @@ export function MusicTwinExperience() {
             className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,rgba(255,255,255,0.06),transparent_36%)]"
           />
 
-          <div className="relative z-10 flex flex-1 flex-col justify-between">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex min-w-0 items-center gap-3.5">
-                <SpotifyIcon className="h-11 w-11 shrink-0 text-[#1ED760]" />
+          <div className="relative z-10 flex flex-1 flex-col justify-between gap-4">
+            <div>
+              <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
-                    <h3 className="text-lg font-bold text-white">Spotify</h3>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-lg font-bold text-white">
+                      Music Taste Sync
+                    </h2>
                     <span
                       className={cn(
                         "inline-flex items-center gap-1 text-xs font-semibold",
-                        spotifyConnected ? "text-emerald-300" : "text-zinc-300"
+                        matchesUnlocked ? "text-emerald-300" : "text-zinc-300"
                       )}
                     >
-                      {spotifyConnected && (
+                      {matchesUnlocked && (
                         <Check
                           aria-hidden="true"
                           className="h-3.5 w-3.5"
@@ -2573,166 +2950,197 @@ export function MusicTwinExperience() {
                         />
                       )}
                       <span>
-                        {spotifyConnected
-                          ? spotifyStatus.displayName
-                            ? `Connected as ${spotifyStatus.displayName}`
-                            : "Connected"
-                          : "Not connected"}
+                        {matchesUnlocked ? "Matches unlocked" : "Setup required"}
                       </span>
                     </span>
                   </div>
-                  <p className="mt-0.5 text-xs leading-relaxed text-zinc-300 sm:text-sm">
-                    Sign in with Spotify to sync your real top tracks, top
-                    artists, and listening aura with verified Angelites.
+                  <p className="mt-1 text-xs leading-relaxed text-zinc-300 sm:text-sm">
+                    {matchesUnlocked
+                      ? "Your Music Card is live in Discover Music Twins with real compatibility scores."
+                      : `Pick 1 Top Track + 2 On Repeat songs (${setupFavoriteCount}/2 added) or auto-sync Last.fm to unlock match scores.`}
                   </p>
                 </div>
+
+                <SynthWaveVisualizer
+                  connected={matchesUnlocked}
+                  reducedMotion={prefersReducedMotion}
+                />
               </div>
 
-              <EqualizerBars
-                active={spotifyConnected}
-                barColor="bg-emerald-400"
-                reducedMotion={prefersReducedMotion}
-              />
-            </div>
-
-            {/* Frosted Listening Aura & Synced Rotation */}
-            <div className="mt-4 rounded-2xl border border-white/15 bg-white/[0.06] px-4 py-3.5 backdrop-blur-md">
-              <p className="text-xs font-medium text-zinc-300">
-                {spotifyConnected ? "Synced Listening Aura" : "Aura Preview"}
-              </p>
-              <p className="mt-0.5 text-sm font-semibold text-white">
-                {spotifyConnected
-                  ? spotifyStatus.listeningAura || "Live Spotify Rotation"
-                  : "Connect Spotify to unlock live taste matching"}
-              </p>
-              {spotifyConnected && syncedTracks.length > 0 && (
-                <p className="mt-1.5 text-xs leading-relaxed text-zinc-200">
-                  On Repeat: {syncedTracks.slice(0, 3).join(" · ")}
+              {/* Last.fm Auto-Sync Block */}
+              <div className="mt-4 rounded-2xl border border-white/15 bg-white/[0.06] p-4 backdrop-blur-md">
+                <p className="text-xs font-semibold text-white">
+                  Auto-Sync Spotify History via Last.fm
                 </p>
-              )}
-              {spotifyConnected && spotifyStatus.topArtists.length > 0 && (
-                <div className="mt-2.5 flex flex-wrap gap-1.5">
-                  {spotifyStatus.topArtists.map((artist) => (
-                    <span
-                      key={artist}
-                      className="rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2.5 py-0.5 text-xs font-medium text-emerald-100"
-                    >
-                      {artist}
-                    </span>
-                  ))}
-                </div>
-              )}
-            </div>
+                <p className="mt-0.5 text-xs leading-relaxed text-zinc-300">
+                  Free with zero user limits. Connect Spotify to Last.fm once,
+                  then enter your Last.fm username to pull top tracks, artists,
+                  and 30s previews.
+                </p>
 
-            {/* OAuth Feedback / Setup Alert */}
-            {spotifyFeedback && (
-              <div
-                role={spotifyFeedback.kind === "success" ? "status" : "alert"}
-                className={cn(
-                  "mt-4 flex items-start gap-2.5 rounded-2xl border p-3.5 text-xs leading-relaxed",
-                  spotifyFeedback.kind === "success"
-                    ? "border-emerald-400/40 bg-emerald-950/60 text-emerald-100"
-                    : "border-amber-300/40 bg-amber-950/60 text-amber-100"
-                )}
-              >
-                {spotifyFeedback.kind === "success" ? (
-                  <Check
-                    aria-hidden="true"
-                    className="mt-0.5 h-4 w-4 shrink-0 text-emerald-300"
-                    strokeWidth={2}
-                  />
+                {userMusicCard.lastfmUsername ? (
+                  <div className="mt-3 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-emerald-200">
+                        Synced as @{userMusicCard.lastfmUsername}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={lastfmBusy}
+                          onClick={() => void handleSyncLastfm()}
+                          className={cn(
+                            "inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-full border border-white/25 bg-white/10 px-3.5 text-xs font-semibold text-white transition hover:bg-white/20 disabled:opacity-60",
+                            focusRingOnDarkClasses
+                          )}
+                        >
+                          <RefreshCw
+                            aria-hidden="true"
+                            className={cn("h-3.5 w-3.5", lastfmBusy && "animate-spin")}
+                            strokeWidth={1.5}
+                          />
+                          <span>Re-sync</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={lastfmBusy}
+                          onClick={() => void handleUnlinkLastfm()}
+                          className={cn(
+                            "inline-flex min-h-[40px] cursor-pointer items-center gap-1 rounded-full border border-white/20 px-3 text-xs font-medium text-zinc-200 transition hover:bg-white/10 disabled:opacity-60",
+                            focusRingOnDarkClasses
+                          )}
+                        >
+                          <Unlink aria-hidden="true" className="h-3.5 w-3.5" strokeWidth={1.5} />
+                          <span>Unlink</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {userMusicCard.topArtists &&
+                      userMusicCard.topArtists.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {userMusicCard.topArtists.map((artist) => (
+                            <span
+                              key={artist}
+                              className="rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2.5 py-0.5 text-xs font-medium text-emerald-100"
+                            >
+                              {artist}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                  </div>
                 ) : (
-                  <AlertCircle
-                    aria-hidden="true"
-                    className="mt-0.5 h-4 w-4 shrink-0 text-amber-300"
-                    strokeWidth={1.75}
-                  />
-                )}
-                <div className="min-w-0 flex-1">
-                  <p className="font-semibold text-white">
-                    {spotifyFeedback.title}
-                  </p>
-                  <p className="mt-0.5 break-words">{spotifyFeedback.message}</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setSpotifyFeedback(null)}
-                  aria-label="Dismiss notice"
-                  className={cn(
-                    "inline-flex min-h-[36px] min-w-[36px] shrink-0 cursor-pointer items-center justify-center rounded-full text-white/80 transition hover:bg-white/10 hover:text-white",
-                    focusRingOnDarkClasses
-                  )}
-                >
-                  <X aria-hidden="true" className="h-4 w-4" strokeWidth={1.5} />
-                </button>
-              </div>
-            )}
-
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-              <span className="text-xs text-zinc-300">
-                {spotifyConnected
-                  ? "Connected via Spotify OAuth 2.0 (PKCE)"
-                  : "Free Spotify account supported via OAuth 2.0"}
-              </span>
-
-              {spotifyConnected ? (
-                <button
-                  type="button"
-                  disabled={spotifyBusy}
-                  onClick={handleDisconnectSpotify}
-                  className={cn(
-                    "inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-full border border-white/25 bg-white/10 px-5 text-xs font-semibold text-white transition hover:bg-white/20 disabled:cursor-not-allowed disabled:opacity-60",
-                    focusRingOnDarkClasses
-                  )}
-                >
-                  {spotifyBusy ? (
-                    <Loader2
-                      aria-hidden="true"
-                      className="h-4 w-4 animate-spin"
-                      strokeWidth={1.5}
+                  <form
+                    onSubmit={(e) => void handleSyncLastfm(e)}
+                    className="mt-3 flex flex-col gap-2 sm:flex-row"
+                  >
+                    <label htmlFor="lastfm-username-input" className="sr-only">
+                      Last.fm username
+                    </label>
+                    <input
+                      id="lastfm-username-input"
+                      type="text"
+                      value={lastfmInput}
+                      onChange={(e) => setLastfmInput(e.target.value)}
+                      placeholder="Enter Last.fm username"
+                      autoComplete="off"
+                      className={cn(
+                        "min-h-[44px] flex-1 rounded-full border border-white/25 bg-black/35 px-4 text-base text-white placeholder:text-zinc-400 focus-visible:border-white sm:text-sm",
+                        focusRingOnDarkClasses
+                      )}
                     />
-                  ) : (
+                    <button
+                      type="submit"
+                      disabled={lastfmBusy}
+                      className={cn(
+                        "inline-flex min-h-[44px] shrink-0 cursor-pointer items-center justify-center gap-2 rounded-full bg-[#7B1113] px-5 text-xs font-semibold text-white transition hover:bg-[#991619] disabled:cursor-not-allowed disabled:opacity-60",
+                        focusRingOnDarkClasses
+                      )}
+                    >
+                      {lastfmBusy && (
+                        <Loader2
+                          aria-hidden="true"
+                          className="h-4 w-4 animate-spin"
+                          strokeWidth={1.5}
+                        />
+                      )}
+                      <span>{lastfmBusy ? "Syncing..." : "Sync Last.fm"}</span>
+                    </button>
+                  </form>
+                )}
+              </div>
+
+              {lastfmFeedback && (
+                <div
+                  role={lastfmFeedback.kind === "success" ? "status" : "alert"}
+                  className={cn(
+                    "mt-3 flex items-start gap-2.5 rounded-2xl border p-3 text-xs leading-relaxed",
+                    lastfmFeedback.kind === "success"
+                      ? "border-emerald-400/40 bg-emerald-950/60 text-emerald-100"
+                      : "border-amber-300/40 bg-amber-950/60 text-amber-100"
+                  )}
+                >
+                  {lastfmFeedback.kind === "success" ? (
                     <Check
                       aria-hidden="true"
-                      className="h-4 w-4 text-emerald-300"
+                      className="mt-0.5 h-4 w-4 shrink-0 text-emerald-300"
+                      strokeWidth={2}
+                    />
+                  ) : (
+                    <AlertCircle
+                      aria-hidden="true"
+                      className="mt-0.5 h-4 w-4 shrink-0 text-amber-300"
                       strokeWidth={1.75}
                     />
                   )}
-                  <span>Disconnect Spotify</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={spotifyBusy}
-                  onClick={handleConnectSpotify}
-                  className={cn(
-                    "inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-full border border-white/15 bg-[#147D39] px-6 text-xs font-semibold text-white transition hover:bg-[#199445] disabled:cursor-not-allowed disabled:opacity-60",
-                    focusRingOnDarkClasses
-                  )}
-                >
-                  {spotifyBusy ? (
-                    <>
-                      <Loader2
-                        aria-hidden="true"
-                        className="h-4 w-4 animate-spin"
-                        strokeWidth={1.5}
-                      />
-                      <span>Redirecting to Spotify...</span>
-                    </>
-                  ) : (
-                    <>
-                      <SpotifyIcon className="h-4 w-4" />
-                      <span>Connect Spotify</span>
-                    </>
-                  )}
-                </button>
+                  <div className="min-w-0 flex-1">
+                    <p className="font-semibold text-white">
+                      {lastfmFeedback.title}
+                    </p>
+                    <p className="mt-0.5 break-words">
+                      {lastfmFeedback.message}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setLastfmFeedback(null)}
+                    aria-label="Dismiss notice"
+                    className={cn(
+                      "inline-flex min-h-[36px] min-w-[36px] shrink-0 cursor-pointer items-center justify-center rounded-full text-white/80 hover:bg-white/10",
+                      focusRingOnDarkClasses
+                    )}
+                  >
+                    <X aria-hidden="true" className="h-4 w-4" strokeWidth={1.5} />
+                  </button>
+                </div>
               )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <span className="text-xs text-zinc-300">
+                Paste any Spotify track link inside Edit Card
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  playAsmrSfx("click");
+                  setIsEditCardOpen(true);
+                }}
+                className={cn(
+                  "inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-full bg-white px-5 text-xs font-semibold text-zinc-950 transition hover:bg-zinc-200",
+                  focusRingOnDarkClasses
+                )}
+              >
+                <Search aria-hidden="true" className="h-4 w-4" strokeWidth={1.5} />
+                <span>Search & Pick Songs</span>
+              </button>
             </div>
           </div>
         </div>
       </section>
 
-      {/* Music Twin Discovery Controls */}
+      {/* Music Twin Discovery Grid */}
       <section aria-labelledby="music-discovery-heading">
         <h2
           id="music-discovery-heading"
@@ -2742,7 +3150,6 @@ export function MusicTwinExperience() {
         </h2>
 
         <div className="mb-5 flex flex-col gap-3 border-b border-zinc-200 pb-3 sm:flex-row sm:items-end sm:justify-between">
-          {/* Underline Filter Tabs */}
           <div
             role="tablist"
             aria-label="Filter Music Twins"
@@ -2756,7 +3163,11 @@ export function MusicTwinExperience() {
                   type="button"
                   role="tab"
                   aria-selected={active}
-                  onClick={() => handleSelectFilter(tab.id, tab.label)}
+                  onClick={() => {
+                    playAsmrSfx("tap");
+                    setFilterTab(tab.id);
+                    setLiveAnnouncement(`Filtered to ${tab.label}.`);
+                  }}
                   className={cn(
                     "relative inline-flex min-h-[44px] shrink-0 cursor-pointer items-center justify-center px-3.5 text-sm font-semibold transition-colors",
                     focusRingClasses,
@@ -2783,7 +3194,6 @@ export function MusicTwinExperience() {
             })}
           </div>
 
-          {/* Search Bar */}
           <div className="relative w-full sm:w-72">
             <label htmlFor="music-twin-search" className="sr-only">
               Search Music Twins
@@ -2798,7 +3208,7 @@ export function MusicTwinExperience() {
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search artists, vibes, college..."
+              placeholder="Search Angelites, artists, vibes..."
               className={cn(
                 "min-h-[44px] w-full rounded-2xl border border-zinc-400 bg-white pr-11 pl-10 text-sm text-zinc-950 transition placeholder:text-zinc-600 focus-visible:border-zinc-950",
                 focusRingClasses
@@ -2823,103 +3233,143 @@ export function MusicTwinExperience() {
           </div>
         </div>
 
-        {/* Locked match helper note when Spotify is not connected */}
-        {!spotifyConnected &&
+        {!matchesUnlocked &&
           !(filterTab === "top90" && filteredTwins.length === 0) && (
-            <p className="mb-4 flex items-center gap-2 text-xs font-medium text-zinc-700">
-              <SpotifyIcon className="h-4 w-4 shrink-0 text-[#147D39]" />
+            <p className="mb-4 flex flex-wrap items-center gap-2 text-xs font-medium text-zinc-700">
+              <Music2
+                aria-hidden="true"
+                className="h-4 w-4 shrink-0 text-[#7B1113]"
+                strokeWidth={1.5}
+              />
               <span>
-                Connect Spotify above to unlock live match percentages.
+                Set up your Music Card (1 Top Track + 2 On Repeat) or sync
+                Last.fm above to unlock match percentages.
               </span>
             </p>
           )}
 
-        {/* Discovery Grid (Dark Smoked-Glass Cards) */}
-        <AnimatePresence mode="popLayout">
-          {filteredTwins.length === 0 ? (
-            <motion.div
-              key="empty-twins"
-              initial={prefersReducedMotion ? false : { opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: prefersReducedMotion ? 0 : 0.2 }}
-              className="mx-auto max-w-md px-4 py-12 text-center"
-            >
-              {filterTab === "top90" && !spotifyConnected ? (
-                <>
-                  <SpotifyIcon className="mx-auto mb-3 h-11 w-11 text-[#147D39]" />
-                  <p className="text-base font-bold tracking-tight text-zinc-950">
-                    Connect Spotify to see 90%+ matches
-                  </p>
-                  <p className="mt-1.5 text-sm leading-relaxed text-zinc-700">
-                    Link your Spotify account to calculate your real listening
-                    compatibility with Angelites.
-                  </p>
-                  <div className="mt-5 flex justify-center">
+        {twinsError && (
+          <div
+            role="alert"
+            className="mb-4 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-900"
+          >
+            {twinsError}
+          </div>
+        )}
+
+        {!twinsLoaded ? (
+          <div
+            aria-busy="true"
+            aria-label="Loading Music Twins"
+            className="grid grid-cols-1 gap-4 lg:grid-cols-2"
+          >
+            {[0, 1].map((slot) => (
+              <div
+                key={slot}
+                className="h-64 animate-pulse rounded-3xl bg-zinc-200/70"
+              />
+            ))}
+          </div>
+        ) : (
+          <AnimatePresence mode="popLayout">
+            {filteredTwins.length === 0 ? (
+              <motion.div
+                key="empty-twins"
+                initial={prefersReducedMotion ? false : { opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: prefersReducedMotion ? 0 : 0.2 }}
+                className="mx-auto max-w-md px-4 py-12 text-center"
+              >
+                {filterTab === "top90" && !matchesUnlocked ? (
+                  <>
+                    <Music2
+                      aria-hidden="true"
+                      className="mx-auto mb-3 h-10 w-10 text-[#7B1113]"
+                      strokeWidth={1.5}
+                    />
+                    <p className="text-base font-bold tracking-tight text-zinc-950">
+                      Complete your Music Card to see 90%+ matches
+                    </p>
+                    <p className="mt-1.5 text-sm leading-relaxed text-zinc-700">
+                      Pick a Top Track and at least 2 On Repeat songs (or sync
+                      Last.fm) to calculate real compatibility with Angelites.
+                    </p>
+                    <div className="mt-5 flex justify-center">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          playAsmrSfx("click");
+                          setIsEditCardOpen(true);
+                        }}
+                        className={cn(
+                          "inline-flex min-h-[48px] cursor-pointer items-center justify-center gap-2 rounded-full bg-[#7B1113] px-6 text-sm font-semibold text-white transition hover:bg-[#5E0D0F]",
+                          focusRingClasses
+                        )}
+                      >
+                        <Search
+                          aria-hidden="true"
+                          className="h-4 w-4"
+                          strokeWidth={1.5}
+                        />
+                        <span>Set up Music Card</span>
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div
+                      aria-hidden="true"
+                      className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-zinc-100 text-zinc-800"
+                    >
+                      <Music2 className="h-5 w-5" strokeWidth={1.5} />
+                    </div>
+                    <p className="text-base font-bold tracking-tight text-zinc-950">
+                      No Angelite Music Twins match that filter
+                    </p>
+                    <p className="mt-1.5 text-sm leading-relaxed text-zinc-700">
+                      Try clearing your search or switching back to All.
+                    </p>
                     <button
                       type="button"
-                      disabled={spotifyBusy}
-                      onClick={handleConnectSpotify}
+                      onClick={() => {
+                        playAsmrSfx("click");
+                        setSearchQuery("");
+                        setFilterTab("all");
+                        setLiveAnnouncement(
+                          "Filters reset. Showing all Music Twins."
+                        );
+                      }}
                       className={cn(
-                        "inline-flex min-h-[48px] cursor-pointer items-center justify-center gap-2 rounded-full bg-[#147D39] px-6 text-sm font-semibold text-white transition hover:bg-[#0F642C] disabled:cursor-not-allowed disabled:opacity-60",
+                        "mt-5 inline-flex min-h-[44px] cursor-pointer items-center justify-center rounded-full border border-zinc-400 bg-white px-5 text-xs font-semibold text-zinc-950 transition hover:bg-zinc-50",
                         focusRingClasses
                       )}
                     >
-                      <SpotifyIcon className="h-4 w-4" />
-                      <span>Connect Spotify</span>
+                      Reset filters
                     </button>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <div
-                    aria-hidden="true"
-                    className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-zinc-100 text-zinc-800"
-                  >
-                    <Music2 className="h-5 w-5" strokeWidth={1.5} />
-                  </div>
-                  <p className="text-base font-bold tracking-tight text-zinc-950">
-                    No Angelite Music Twins match that filter
-                  </p>
-                  <p className="mt-1.5 text-sm leading-relaxed text-zinc-700">
-                    Try clearing your search or switching back to All.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      playAsmrSfx("click");
-                      setSearchQuery("");
-                      setFilterTab("all");
-                      setLiveAnnouncement("Filters reset. Showing all Music Twins.");
-                    }}
-                    className={cn(
-                      "mt-5 inline-flex min-h-[44px] cursor-pointer items-center justify-center rounded-full border border-zinc-400 bg-white px-5 text-xs font-semibold text-zinc-950 transition hover:bg-zinc-50",
-                      focusRingClasses
-                    )}
-                  >
-                    Reset filters
-                  </button>
-                </>
-              )}
-            </motion.div>
-          ) : (
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-              {filteredTwins.map((twin) => (
-                <MusicTwinCard
-                  key={twin.id}
-                  twin={twin}
-                  matchPercent={twinMatchScores[twin.id] ?? null}
-                  isConnected={Boolean(connectedTwins[twin.id])}
-                  isPlaying={playingTwinId === twin.id}
-                  prefersReducedMotion={prefersReducedMotion}
-                  onOpenModal={setSelectedTwin}
-                  onToggleConnect={handleToggleTwinConnect}
-                  onTogglePreview={handleTogglePreview}
-                />
-              ))}
-            </div>
-          )}
-        </AnimatePresence>
+                  </>
+                )}
+              </motion.div>
+            ) : (
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                {filteredTwins.map((twin) => (
+                  <MusicTwinCard
+                    key={twin.id}
+                    twin={twin}
+                    matchPercent={matchesUnlocked && twin.matchPercent >= 0 ? twin.matchPercent : null}
+                    isConnected={twin.connected}
+                    isPlaying={playingKey === twin.id}
+                    isLoadingPreview={loadingPreviewKey === twin.id}
+                    prefersReducedMotion={prefersReducedMotion}
+                    onOpenModal={setSelectedTwin}
+                    onToggleConnect={handleToggleTwinConnect}
+                    onTogglePreview={handleTogglePreview}
+                  />
+                ))}
+              </div>
+            )}
+          </AnimatePresence>
+        )}
       </section>
 
       <AnimatePresence>
@@ -2928,15 +3378,17 @@ export function MusicTwinExperience() {
             key={userMusicCard.updatedAt ?? "edit-music-card"}
             profile={activeProfile}
             initialCard={userMusicCard}
-            spotifyConnected={spotifyConnected}
-            spotifyAura={spotifyStatus.listeningAura}
-            syncedTracks={syncedTracks}
+            playingKey={playingKey}
+            loadingPreviewKey={loadingPreviewKey}
             prefersReducedMotion={prefersReducedMotion}
             onClose={() => setIsEditCardOpen(false)}
+            onTogglePreview={handleTogglePreview}
             onSaved={(savedProfile) => {
+              setViewerProfile(savedProfile);
               saveStoredProfile(savedProfile);
               setIsEditCardOpen(false);
               setLiveAnnouncement("Music card saved.");
+              void fetchTwins();
             }}
           />
         )}
@@ -2947,12 +3399,17 @@ export function MusicTwinExperience() {
           <MusicTwinDetailModal
             key={selectedTwin.id}
             twin={selectedTwin}
-            matchPercent={twinMatchScores[selectedTwin.id] ?? null}
-            isConnected={Boolean(connectedTwins[selectedTwin.id])}
-            isPlaying={playingTwinId === selectedTwin.id}
+            matchPercent={
+              matchesUnlocked && selectedTwin.matchPercent >= 0
+                ? selectedTwin.matchPercent
+                : null
+            }
+            isConnected={selectedTwin.connected}
+            isPlaying={playingKey === selectedTwin.id}
+            isLoadingPreview={loadingPreviewKey === selectedTwin.id}
             prefersReducedMotion={prefersReducedMotion}
             onClose={() => setSelectedTwin(null)}
-            onConnectSpotify={handleConnectSpotify}
+            onSetupCard={() => setIsEditCardOpen(true)}
             onToggleConnect={handleToggleTwinConnect}
             onTogglePreview={handleTogglePreview}
           />

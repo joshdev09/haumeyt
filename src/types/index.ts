@@ -1,6 +1,11 @@
 export * from "./user";
 
-import type { HauCollege, MusicProvider, UserProfile } from "./user";
+import type {
+  HauCollege,
+  MusicCardAccentTheme,
+  MusicProvider,
+  UserProfile,
+} from "./user";
 
 export interface StoryItem {
   id: string;
@@ -74,16 +79,20 @@ export interface MusicTrack {
   artist: string;
   albumColor: string;
   duration: string;
+  artworkUrl?: string;
+  previewUrl?: string;
+  genre?: string;
 }
 
 export interface MusicTwinProfile {
   id: string;
+  email?: string;
   name: string;
   handle: string;
   college: HauCollege;
   course: string;
   avatarUrl: string;
-  provider: MusicProvider;
+  provider: MusicProvider | "lastfm" | "haumeyt";
   matchPercent: number;
   listeningAura: string;
   vibeTags: string[];
@@ -91,6 +100,11 @@ export interface MusicTwinProfile {
   sharedTracks: MusicTrack[];
   rfidCode: string;
   connected: boolean;
+  accentTheme?: MusicCardAccentTheme;
+  lastfmUsername?: string;
+  topArtists?: string[];
+  sharedArtists?: string[];
+  sharedVibes?: string[];
 }
 
 export type ChatAttachmentType =

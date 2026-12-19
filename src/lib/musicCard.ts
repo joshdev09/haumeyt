@@ -92,6 +92,49 @@ const VALID_GRADIENTS = new Set(ALBUM_COLOR_PRESETS.map((p) => p.gradient));
 const VALID_THEMES = new Set<MusicCardAccentTheme>(
   ACCENT_THEME_PRESETS.map((p) => p.id)
 );
+const LASTFM_USERNAME_REGEX = /^[a-zA-Z0-9_-]{2,40}$/;
+
+export function sanitizeHttpsUrl(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 500) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:") return undefined;
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+export function sanitizeLastfmUsername(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return LASTFM_USERNAME_REGEX.test(trimmed) ? trimmed : undefined;
+}
+
+function sanitizeGenre(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim().slice(0, 40);
+  return trimmed || undefined;
+}
+
+function sanitizeTopArtists(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (typeof item !== "string") continue;
+    const cleaned = item.trim().slice(0, 60);
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(cleaned);
+    if (result.length >= 6) break;
+  }
+  return result.length > 0 ? result : undefined;
+}
 
 function normalizeGradient(value: unknown, fallbackIndex = 0): string {
   if (typeof value === "string" && VALID_GRADIENTS.has(value.trim())) {
@@ -116,6 +159,36 @@ function normalizeDuration(value: unknown): string {
   return trimmed || "3:30";
 }
 
+function normalizeTrackFields(
+  track: Partial<UserMusicCardTrack>,
+  fallbackId: string,
+  fallbackIndex: number
+): UserMusicCardTrack {
+  return {
+    id: track.id?.trim() || fallbackId,
+    title: track.title?.trim() || "Untitled Track",
+    artist: track.artist?.trim() || "Various Artists",
+    duration: normalizeDuration(track.duration),
+    albumColor: normalizeGradient(track.albumColor, fallbackIndex),
+    artworkUrl: sanitizeHttpsUrl(track.artworkUrl),
+    previewUrl: sanitizeHttpsUrl(track.previewUrl),
+    genre: sanitizeGenre(track.genre),
+    spotifyUrl: sanitizeHttpsUrl(track.spotifyUrl),
+  };
+}
+
+export function isMusicCardSetupComplete(profile: UserProfile | null): boolean {
+  if (!profile?.musicCard) return false;
+  if (sanitizeLastfmUsername(profile.musicCard.lastfmUsername)) {
+    return true;
+  }
+  const hasTopTrack = Boolean(profile.musicCard.topTrack?.title?.trim());
+  const favoriteCount = Array.isArray(profile.musicCard.favoriteTracks)
+    ? profile.musicCard.favoriteTracks.filter((t) => t?.title?.trim()).length
+    : 0;
+  return hasTopTrack && favoriteCount >= 2;
+}
+
 export function parseTrackString(
   raw: string,
   index: number
@@ -138,31 +211,19 @@ export function parseTrackString(
 
 export function buildDefaultMusicCard(
   profile: UserProfile,
-  spotifyAura?: string | null,
-  syncedTracks?: string[]
+  extraAura?: string | null,
+  extraTracks?: string[]
 ): UserMusicCard {
   const existing = profile.musicCard;
   if (existing && typeof existing === "object" && existing.topTrack?.title) {
     return {
       listeningAura: existing.listeningAura?.trim() || "Campus Rotation",
-      topTrack: {
-        id: existing.topTrack.id?.trim() || "top-track",
-        title: existing.topTrack.title.trim(),
-        artist: existing.topTrack.artist?.trim() || "Various Artists",
-        duration: normalizeDuration(existing.topTrack.duration),
-        albumColor: normalizeGradient(existing.topTrack.albumColor, 0),
-      },
+      topTrack: normalizeTrackFields(existing.topTrack, "top-track", 0),
       favoriteTracks: Array.isArray(existing.favoriteTracks)
         ? existing.favoriteTracks
             .filter((t) => t && typeof t.title === "string" && t.title.trim())
             .slice(0, 4)
-            .map((t, idx) => ({
-              id: t.id?.trim() || `track-${idx + 1}`,
-              title: t.title.trim(),
-              artist: t.artist?.trim() || "Various Artists",
-              duration: normalizeDuration(t.duration),
-              albumColor: normalizeGradient(t.albumColor, idx + 1),
-            }))
+            .map((t, idx) => normalizeTrackFields(t, `track-${idx + 1}`, idx + 1))
         : [],
       vibeTags: Array.isArray(existing.vibeTags)
         ? existing.vibeTags
@@ -171,13 +232,15 @@ export function buildDefaultMusicCard(
             .slice(0, 6)
         : [],
       accentTheme: normalizeTheme(existing.accentTheme),
+      lastfmUsername: sanitizeLastfmUsername(existing.lastfmUsername),
+      topArtists: sanitizeTopArtists(existing.topArtists),
       updatedAt: existing.updatedAt,
     };
   }
 
   const sourceTracks =
-    syncedTracks && syncedTracks.length > 0
-      ? syncedTracks
+    extraTracks && extraTracks.length > 0
+      ? extraTracks
       : Array.isArray(profile.topTracks) && profile.topTracks.length > 0
         ? profile.topTracks
         : [
@@ -204,7 +267,7 @@ export function buildDefaultMusicCard(
       : ["OPM Indie", "Campus Life"];
 
   return {
-    listeningAura: spotifyAura?.trim() || "Campus Rotation",
+    listeningAura: extraAura?.trim() || "Campus Rotation",
     topTrack,
     favoriteTracks,
     vibeTags,
@@ -269,6 +332,10 @@ export function sanitizeMusicCardInput(
     artist: topArtist,
     duration: normalizeDuration(topObj.duration),
     albumColor: normalizeGradient(topObj.albumColor, 0),
+    artworkUrl: sanitizeHttpsUrl(topObj.artworkUrl),
+    previewUrl: sanitizeHttpsUrl(topObj.previewUrl),
+    genre: sanitizeGenre(topObj.genre),
+    spotifyUrl: sanitizeHttpsUrl(topObj.spotifyUrl),
   };
 
   const favoriteTracks: UserMusicCardTrack[] = [];
@@ -309,6 +376,10 @@ export function sanitizeMusicCardInput(
         artist,
         duration: normalizeDuration(row.duration),
         albumColor: normalizeGradient(row.albumColor, i + 1),
+        artworkUrl: sanitizeHttpsUrl(row.artworkUrl),
+        previewUrl: sanitizeHttpsUrl(row.previewUrl),
+        genre: sanitizeGenre(row.genre),
+        spotifyUrl: sanitizeHttpsUrl(row.spotifyUrl),
       });
     }
   }
@@ -329,6 +400,8 @@ export function sanitizeMusicCardInput(
   }
 
   const accentTheme = normalizeTheme(raw.accentTheme);
+  const lastfmUsername = sanitizeLastfmUsername(raw.lastfmUsername);
+  const topArtists = sanitizeTopArtists(raw.topArtists);
 
   return {
     ok: true,
@@ -338,6 +411,140 @@ export function sanitizeMusicCardInput(
       favoriteTracks,
       vibeTags,
       accentTheme,
+      ...(lastfmUsername ? { lastfmUsername } : {}),
+      ...(topArtists ? { topArtists } : {}),
     },
+  };
+}
+
+function normalizeToken(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function splitArtistNames(raw: string): string[] {
+  return raw
+    .split(/\s*(?:,|&|\band\b|\bfeat\.?\b|\bft\.?\b|x)\s*/i)
+    .map((part) => part.trim())
+    .filter((part) => part.length >= 2);
+}
+
+export function computeMusicTwinCompatibility(
+  viewer: UserProfile,
+  viewerCard: UserMusicCard,
+  candidate: UserProfile,
+  candidateCard: UserMusicCard
+): {
+  matchPercent: number;
+  sharedArtists: string[];
+  sharedVibes: string[];
+  sharedTrackTitles: string[];
+} {
+  const viewerTrackMap = new Map<string, string>();
+  for (const track of [viewerCard.topTrack, ...viewerCard.favoriteTracks]) {
+    const key = normalizeToken(track.title);
+    if (key.length >= 2) {
+      viewerTrackMap.set(key, track.title);
+    }
+  }
+
+  const sharedTrackTitles: string[] = [];
+  const seenSharedTracks = new Set<string>();
+  for (const track of [candidateCard.topTrack, ...candidateCard.favoriteTracks]) {
+    const key = normalizeToken(track.title);
+    if (key.length >= 2 && viewerTrackMap.has(key) && !seenSharedTracks.has(key)) {
+      seenSharedTracks.add(key);
+      sharedTrackTitles.push(track.title);
+    }
+  }
+
+  const viewerArtistMap = new Map<string, string>();
+  const viewerArtistSources = [
+    viewerCard.topTrack.artist,
+    ...viewerCard.favoriteTracks.map((t) => t.artist),
+    ...(viewerCard.topArtists ?? []),
+  ];
+  for (const raw of viewerArtistSources) {
+    for (const artist of splitArtistNames(raw)) {
+      const key = normalizeToken(artist);
+      if (key.length >= 2 && !viewerArtistMap.has(key)) {
+        viewerArtistMap.set(key, artist);
+      }
+    }
+  }
+
+  const sharedArtists: string[] = [];
+  const seenSharedArtists = new Set<string>();
+  const candidateArtistSources = [
+    candidateCard.topTrack.artist,
+    ...candidateCard.favoriteTracks.map((t) => t.artist),
+    ...(candidateCard.topArtists ?? []),
+  ];
+  for (const raw of candidateArtistSources) {
+    for (const artist of splitArtistNames(raw)) {
+      const key = normalizeToken(artist);
+      if (
+        key.length >= 2 &&
+        viewerArtistMap.has(key) &&
+        !seenSharedArtists.has(key)
+      ) {
+        seenSharedArtists.add(key);
+        sharedArtists.push(artist);
+      }
+    }
+  }
+
+  const viewerVibeMap = new Map<string, string>();
+  const viewerVibeSources = [
+    ...viewerCard.vibeTags,
+    ...(viewer.interests ?? []),
+    viewerCard.topTrack.genre ?? "",
+    ...viewerCard.favoriteTracks.map((t) => t.genre ?? ""),
+  ];
+  for (const raw of viewerVibeSources) {
+    const cleaned = raw.replace(/^#+/, "").trim();
+    const key = normalizeToken(cleaned);
+    if (key.length >= 2 && !viewerVibeMap.has(key)) {
+      viewerVibeMap.set(key, cleaned);
+    }
+  }
+
+  const sharedVibes: string[] = [];
+  const seenSharedVibes = new Set<string>();
+  const candidateVibeSources = [
+    ...candidateCard.vibeTags,
+    ...(candidate.interests ?? []),
+    candidateCard.topTrack.genre ?? "",
+    ...candidateCard.favoriteTracks.map((t) => t.genre ?? ""),
+  ];
+  for (const raw of candidateVibeSources) {
+    const cleaned = raw.replace(/^#+/, "").trim();
+    const key = normalizeToken(cleaned);
+    if (
+      key.length >= 2 &&
+      viewerVibeMap.has(key) &&
+      !seenSharedVibes.has(key)
+    ) {
+      seenSharedVibes.add(key);
+      sharedVibes.push(cleaned);
+    }
+  }
+
+  const trackPoints = Math.min(35, sharedTrackTitles.length * 14);
+  const artistPoints = Math.min(28, sharedArtists.length * 9);
+  const vibePoints = Math.min(22, sharedVibes.length * 6);
+  const collegePoints = viewer.college === candidate.college ? 5 : 0;
+
+  const rawScore = 48 + trackPoints + artistPoints + vibePoints + collegePoints;
+  const matchPercent = Math.min(99, Math.max(52, Math.round(rawScore)));
+
+  return {
+    matchPercent,
+    sharedArtists: sharedArtists.slice(0, 5),
+    sharedVibes: sharedVibes.slice(0, 5),
+    sharedTrackTitles: sharedTrackTitles.slice(0, 5),
   };
 }

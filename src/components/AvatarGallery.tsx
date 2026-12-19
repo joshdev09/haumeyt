@@ -5,6 +5,7 @@ import Image from "next/image";
 import { Check, Upload } from "lucide-react";
 import { motion } from "framer-motion";
 import { DEFAULT_AVATARS } from "@/lib/constants";
+import { compressImageForUpload } from "@/lib/mediaUtils";
 import { cn, playAsmrSfx } from "@/lib/utils";
 
 interface AvatarGalleryProps {
@@ -61,8 +62,9 @@ export function AvatarGallery({
 
     setUploading(true);
     try {
+      const optimizedFile = await compressImageForUpload(file, 512, 0.78);
       const formData = new FormData();
-      formData.append("file", file);
+      formData.append("file", optimizedFile);
 
       const res = await fetch("/api/profile/avatar", {
         method: "POST",
@@ -82,7 +84,7 @@ export function AvatarGallery({
       }
 
       if (data.fallbackAllowed) {
-        readAsDataUrlFallback(file);
+        readAsDataUrlFallback(optimizedFile);
         return;
       }
 

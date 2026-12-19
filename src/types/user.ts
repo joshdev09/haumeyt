@@ -23,6 +23,10 @@ export interface UserMusicCardTrack {
   artist: string;
   duration: string;
   albumColor: string;
+  artworkUrl?: string;
+  previewUrl?: string;
+  genre?: string;
+  spotifyUrl?: string;
 }
 
 export interface UserMusicCard {
@@ -31,6 +35,8 @@ export interface UserMusicCard {
   favoriteTracks: UserMusicCardTrack[];
   vibeTags: string[];
   accentTheme: MusicCardAccentTheme;
+  lastfmUsername?: string;
+  topArtists?: string[];
   updatedAt?: string;
 }
 

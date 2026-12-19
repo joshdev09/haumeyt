@@ -1,5 +1,10 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import {
+  buildDefaultMusicCard,
+  computeMusicTwinCompatibility,
+  isMusicCardSetupComplete,
+} from "@/lib/musicCard";
+import {
   extractPostHashtags,
   formatEmailToHandle,
   formatRelativeTime,
@@ -1008,6 +1013,40 @@ function buildDefaultProfile(
   };
 }
 
+interface AuthorProfileRow {
+  id?: string;
+  email: string;
+  first_name: string;
+  last_name: string;
+  handle: string;
+  college: HauCollege;
+  avatar_url: string;
+}
+
+const PROFILE_CACHE_TTL_MS = 60_000;
+const knownProfileCache = new Map<
+  string,
+  { profile: UserProfile; cachedAt: number }
+>();
+
+function cacheProfile(profile: UserProfile): void {
+  knownProfileCache.set(profile.email.trim().toLowerCase(), {
+    profile,
+    cachedAt: Date.now(),
+  });
+}
+
+function getCachedProfile(email: string): UserProfile | null {
+  const normalized = email.trim().toLowerCase();
+  const entry = knownProfileCache.get(normalized);
+  if (!entry) return null;
+  if (Date.now() - entry.cachedAt > PROFILE_CACHE_TTL_MS) {
+    knownProfileCache.delete(normalized);
+    return null;
+  }
+  return entry.profile;
+}
+
 export async function getProfileByEmail(
   email: string
 ): Promise<UserProfile | null> {
@@ -1027,7 +1066,13 @@ export async function getProfileByEmail(
   if (error) {
     throw new Error(`Failed to fetch profile: ${error.message}`);
   }
-  return data ? mapProfileRow(data) : null;
+  if (!data) {
+    knownProfileCache.delete(normalized);
+    return null;
+  }
+  const mapped = mapProfileRow(data);
+  cacheProfile(mapped);
+  return mapped;
 }
 
 export async function upsertProfile(profile: UserProfile): Promise<UserProfile> {
@@ -1042,6 +1087,7 @@ export async function upsertProfile(profile: UserProfile): Promise<UserProfile> 
   const supabase = getSupabaseAdmin();
   if (!supabase) {
     fallbackProfiles.set(normalized, clean);
+    cacheProfile(clean);
     return clean;
   }
 
@@ -1076,7 +1122,9 @@ export async function upsertProfile(profile: UserProfile): Promise<UserProfile> 
       `Failed to save profile: ${error?.message ?? "No data returned"}`
     );
   }
-  return mapProfileRow(data);
+  const mapped = mapProfileRow(data);
+  cacheProfile(mapped);
+  return mapped;
 }
 
 export async function ensureProfileExists(
@@ -1086,6 +1134,15 @@ export async function ensureProfileExists(
   const existing = await getProfileByEmail(email);
   if (existing) return existing;
   return upsertProfile(buildDefaultProfile(email, fallback));
+}
+
+async function ensureProfileExistsFast(
+  email: string,
+  fallback?: Partial<UserProfile>
+): Promise<UserProfile> {
+  const cached = getCachedProfile(email);
+  if (cached) return cached;
+  return ensureProfileExists(email, fallback);
 }
 
 export async function listFeedPosts(
@@ -1144,7 +1201,7 @@ export async function listFeedPosts(
     .from("posts")
     .select("*")
     .order("created_at", { ascending: false })
-    .limit(100)
+    .limit(50)
     .returns<PostRow[]>();
 
   if (postsError) {
@@ -1248,26 +1305,49 @@ export async function listFeedPosts(
     throw new Error(`Failed to load post replies: ${repliesRes.error.message}`);
   }
 
+  const replyRows = repliesRes.data ?? [];
+  const replyIds = replyRows.map((r) => r.id);
+
   const emailSet = new Set<string>();
   postRows.forEach((p) => emailSet.add(p.author_email));
-  (repliesRes.data ?? []).forEach((r) => emailSet.add(r.author_email));
+  replyRows.forEach((r) => emailSet.add(r.author_email));
 
-  const profileMap = new Map<string, ProfileRow>();
-  if (emailSet.size > 0) {
-    const { data: profilesData, error: profilesError } = await supabase
-      .from("profiles")
-      .select("*")
-      .in("email", Array.from(emailSet))
-      .returns<ProfileRow[]>();
-    if (profilesError) {
-      throw new Error(
-        `Failed to load author profiles: ${profilesError.message}`
-      );
-    }
-    (profilesData ?? []).forEach((prof) => {
-      profileMap.set(prof.email, prof);
-    });
+  // Fetch narrowed author profiles and reply likes in parallel (saves 1 full RTT).
+  const [profilesRes, replyLikesRes] = await Promise.all([
+    emailSet.size > 0
+      ? supabase
+          .from("profiles")
+          .select("email, first_name, last_name, handle, college, avatar_url")
+          .in("email", Array.from(emailSet))
+          .returns<AuthorProfileRow[]>()
+      : Promise.resolve({ data: [] as AuthorProfileRow[], error: null }),
+    replyIds.length > 0
+      ? supabase
+          .from("post_reply_likes")
+          .select("reply_id, user_email")
+          .in("reply_id", replyIds)
+          .returns<Array<{ reply_id: string; user_email: string }>>()
+      : Promise.resolve({
+          data: [] as Array<{ reply_id: string; user_email: string }>,
+          error: null,
+        }),
+  ]);
+
+  if (profilesRes.error) {
+    throw new Error(
+      `Failed to load author profiles: ${profilesRes.error.message}`
+    );
   }
+  if (replyLikesRes.error) {
+    throw new Error(
+      `Failed to load comment likes: ${replyLikesRes.error.message}`
+    );
+  }
+
+  const profileMap = new Map<string, AuthorProfileRow>();
+  (profilesRes.data ?? []).forEach((prof) => {
+    profileMap.set(prof.email, prof);
+  });
 
   const likesByPost = new Map<string, Set<string>>();
   (likesRes.data ?? []).forEach((row) => {
@@ -1287,29 +1367,12 @@ export async function listFeedPosts(
     (bookmarksRes.data ?? []).map((row) => row.post_id)
   );
 
-  const replyRows = repliesRes.data ?? [];
-  const replyIds = replyRows.map((r) => r.id);
   const replyLikesByReply = new Map<string, Set<string>>();
-
-  if (replyIds.length > 0) {
-    const { data: replyLikesData, error: replyLikesError } = await supabase
-      .from("post_reply_likes")
-      .select("reply_id, user_email")
-      .in("reply_id", replyIds)
-      .returns<Array<{ reply_id: string; user_email: string }>>();
-
-    if (replyLikesError) {
-      throw new Error(
-        `Failed to load comment likes: ${replyLikesError.message}`
-      );
-    }
-
-    (replyLikesData ?? []).forEach((row) => {
-      const set = replyLikesByReply.get(row.reply_id) ?? new Set<string>();
-      set.add(row.user_email);
-      replyLikesByReply.set(row.reply_id, set);
-    });
-  }
+  (replyLikesRes.data ?? []).forEach((row) => {
+    const set = replyLikesByReply.get(row.reply_id) ?? new Set<string>();
+    set.add(row.user_email);
+    replyLikesByReply.set(row.reply_id, set);
+  });
 
   const replyHandleById = new Map<string, string>();
   replyRows.forEach((row) => {
@@ -1692,7 +1755,7 @@ export async function createFeedPost(
   }
 ): Promise<FeedPost> {
   const normalized = authorEmail.trim().toLowerCase();
-  const profile = await ensureProfileExists(normalized, input.authorSnapshot);
+  let profile = await ensureProfileExistsFast(normalized, input.authorSnapshot);
   const isAnon = Boolean(input.isAnonymous);
   const kind: PostKind = input.kind ?? "feed";
   const category: FreedomWallCategory = input.category ?? "lifestyle";
@@ -1741,27 +1804,41 @@ export async function createFeedPost(
     return addPost(fallbackPost);
   }
 
-  const { data, error } = await supabase
+  const insertPostPayload = {
+    author_email: normalized,
+    kind,
+    category,
+    is_anonymous: isAnon,
+    content: input.content,
+    campus_spot: input.campusSpot ?? null,
+    mood_tag: effectiveMoodTag ?? null,
+    hashtags: cleanHashtags,
+    media_url: input.mediaUrl ?? null,
+    media_type: input.mediaUrl ? (input.mediaType ?? "image") : null,
+    image_gradient: input.imageGradient ?? null,
+    image_label: input.imageLabel ?? null,
+    visibility,
+    seed_likes: 0,
+    seed_reposts: 0,
+  };
+
+  let { data, error } = await supabase
     .from("posts")
-    .insert({
-      author_email: normalized,
-      kind,
-      category,
-      is_anonymous: isAnon,
-      content: input.content,
-      campus_spot: input.campusSpot ?? null,
-      mood_tag: effectiveMoodTag ?? null,
-      hashtags: cleanHashtags,
-      media_url: input.mediaUrl ?? null,
-      media_type: input.mediaUrl ? (input.mediaType ?? "image") : null,
-      image_gradient: input.imageGradient ?? null,
-      image_label: input.imageLabel ?? null,
-      visibility,
-      seed_likes: 0,
-      seed_reposts: 0,
-    })
+    .insert(insertPostPayload)
     .select("*")
     .single<PostRow>();
+
+  if (error?.code === "23503") {
+    knownProfileCache.delete(normalized);
+    profile = await ensureProfileExists(normalized, input.authorSnapshot);
+    const retry = await supabase
+      .from("posts")
+      .insert(insertPostPayload)
+      .select("*")
+      .single<PostRow>();
+    data = retry.data;
+    error = retry.error;
+  }
 
   if (error || !data) {
     throw new Error(
@@ -2046,7 +2123,7 @@ export async function togglePostLike(
     return { liked: !existed, likes: (post?.likes ?? 0) + set.size };
   }
 
-  await ensureProfileExists(normalized);
+  await ensureProfileExistsFast(normalized);
 
   const { data: postRow, error: postError } = await supabase
     .from("posts")
@@ -2128,7 +2205,7 @@ export async function togglePostRepost(
     return { reposted: !existed, reposts: (post?.reposts ?? 0) + set.size };
   }
 
-  await ensureProfileExists(normalized);
+  await ensureProfileExistsFast(normalized);
 
   const { data: postRow, error: postError } = await supabase
     .from("posts")
@@ -2209,7 +2286,7 @@ export async function togglePostBookmark(
     return { bookmarked: !existed };
   }
 
-  await ensureProfileExists(normalized);
+  await ensureProfileExistsFast(normalized);
 
   const { data: existing, error: checkError } = await supabase
     .from("post_bookmarks")
@@ -2255,7 +2332,7 @@ export async function createPostReply(
   }
 ): Promise<PostReply> {
   const normalized = authorEmail.trim().toLowerCase();
-  const profile = await ensureProfileExists(normalized, options?.authorSnapshot);
+  const profile = await ensureProfileExistsFast(normalized, options?.authorSnapshot);
   const supabase = getSupabaseAdmin();
 
   if (!supabase) {
@@ -2353,7 +2430,7 @@ export async function toggleReplyLike(
     return { liked: !existed, likes: baseLikes + set.size };
   }
 
-  await ensureProfileExists(normalized);
+  await ensureProfileExistsFast(normalized);
 
   const { data: replyRow, error: replyError } = await supabase
     .from("post_replies")
@@ -2502,16 +2579,16 @@ export async function listActiveStories(
 
   const storyIds = storyRows.map((s) => s.id);
   const emails = Array.from(new Set(storyRows.map((s) => s.author_email)));
-  const profileMap = new Map<string, ProfileRow>();
+  const profileMap = new Map<string, AuthorProfileRow>();
 
   const [profilesRes, reactionsRes] = await Promise.all([
     emails.length > 0
       ? supabase
           .from("profiles")
-          .select("*")
+          .select("id, email, first_name, last_name, handle, college, avatar_url")
           .in("email", emails)
-          .returns<ProfileRow[]>()
-      : Promise.resolve({ data: [] as ProfileRow[], error: null }),
+          .returns<AuthorProfileRow[]>()
+      : Promise.resolve({ data: [] as AuthorProfileRow[], error: null }),
     supabase
       .from("story_reactions")
       .select("story_id")
@@ -2696,7 +2773,7 @@ export async function createStory(
   }
 ): Promise<StoryItem> {
   const normalized = authorEmail.trim().toLowerCase();
-  const profile = await ensureProfileExists(normalized, input.authorSnapshot);
+  let profile = await ensureProfileExistsFast(normalized, input.authorSnapshot);
   const supabase = getSupabaseAdmin();
 
   if (!supabase) {
@@ -2719,17 +2796,31 @@ export async function createStory(
     return story;
   }
 
-  const { data, error } = await supabase
+  const storyInsertPayload = {
+    author_email: normalized,
+    media_gradient: input.mediaGradient,
+    media_url: input.mediaUrl ?? null,
+    caption: input.caption,
+    campus_spot: input.campusSpot,
+  };
+
+  let { data, error } = await supabase
     .from("stories")
-    .insert({
-      author_email: normalized,
-      media_gradient: input.mediaGradient,
-      media_url: input.mediaUrl ?? null,
-      caption: input.caption,
-      campus_spot: input.campusSpot,
-    })
+    .insert(storyInsertPayload)
     .select("*")
     .single<StoryRow>();
+
+  if (error?.code === "23503") {
+    knownProfileCache.delete(normalized);
+    profile = await ensureProfileExists(normalized, input.authorSnapshot);
+    const retry = await supabase
+      .from("stories")
+      .insert(storyInsertPayload)
+      .select("*")
+      .single<StoryRow>();
+    data = retry.data;
+    error = retry.error;
+  }
 
   if (error || !data) {
     throw new Error(
@@ -2768,7 +2859,7 @@ export async function addStoryReaction(
     return { reactionCount: next };
   }
 
-  await ensureProfileExists(normalized);
+  await ensureProfileExistsFast(normalized);
 
   const { error: insertError } = await supabase
     .from("story_reactions")
@@ -2825,6 +2916,7 @@ export async function uploadAvatarToStorage(
     .from("avatars")
     .upload(objectPath, bytes, {
       contentType,
+      cacheControl: "31536000",
       upsert: true,
     });
 
@@ -2860,6 +2952,7 @@ export async function uploadStoryPhotoToStorage(
     .from("stories")
     .upload(objectPath, bytes, {
       contentType,
+      cacheControl: "31536000",
       upsert: false,
     });
 
@@ -2869,6 +2962,49 @@ export async function uploadStoryPhotoToStorage(
 
   const { data } = supabase.storage.from("stories").getPublicUrl(objectPath);
   return data.publicUrl;
+}
+
+export async function createStoryMediaSignedUpload(
+  userEmail: string,
+  contentType: string
+): Promise<{
+  signedUrl: string;
+  publicUrl: string;
+} | null> {
+  const supabase = getSupabaseAdmin();
+  if (!supabase) return null;
+
+  const normalizedType = contentType.trim().toLowerCase();
+  const ext = AVATAR_EXT_MAP[normalizedType];
+  if (!ext) {
+    throw new Error("Unsupported story image format.");
+  }
+
+  const safeKey = userEmail
+    .trim()
+    .toLowerCase()
+    .split("@")[0]
+    .replace(/[^a-z0-9_-]/g, "_");
+  const objectPath = `${safeKey || "angelite"}/story-${Date.now()}.${ext}`;
+
+  const { data: signedData, error: signedError } = await supabase.storage
+    .from("stories")
+    .createSignedUploadUrl(objectPath);
+
+  if (signedError || !signedData?.signedUrl) {
+    throw new Error(
+      `Failed to prepare story upload: ${signedError?.message ?? "No upload URL returned"}`
+    );
+  }
+
+  const { data: publicData } = supabase.storage
+    .from("stories")
+    .getPublicUrl(objectPath);
+
+  return {
+    signedUrl: signedData.signedUrl,
+    publicUrl: publicData.publicUrl,
+  };
 }
 
 const POST_MEDIA_EXT_MAP: Record<string, string> = {
@@ -2933,11 +3069,13 @@ export async function getProfileActivity(
   viewerEmail: string
 ): Promise<ProfileActivityPayload> {
   const normalized = viewerEmail.trim().toLowerCase();
-  const profile = await ensureProfileExists(normalized);
-  const allPosts = await listFeedPosts(normalized);
   const supabase = getSupabaseAdmin();
 
   if (!supabase) {
+    const [profile, allPosts] = await Promise.all([
+      ensureProfileExists(normalized),
+      listFeedPosts(normalized),
+    ]);
     const handleLower = profile.handle.toLowerCase();
     const myPosts = allPosts.filter(
       (post) => post.authorHandle.toLowerCase() === handleLower
@@ -2965,23 +3103,8 @@ export async function getProfileActivity(
     }
 
     const photos: ProfilePhotoItem[] = [];
-    for (const story of fallbackStories) {
-      if (story.handle.toLowerCase() === handleLower) {
-        photos.push({
-          id: `story-${story.id}`,
-          targetId: story.id,
-          source: "story",
-          mediaUrl: story.mediaUrl,
-          gradient: story.mediaGradient,
-          caption: story.caption,
-          campusSpot: story.campusSpot,
-          createdAt: story.postedAt,
-          visibility: story.visibility ?? "public",
-        });
-      }
-    }
     for (const post of myPosts) {
-      if (post.mediaUrl || post.kind === "snap" || post.imageGradient) {
+      if (post.mediaUrl) {
         photos.push({
           id: `post-${post.id}`,
           targetId: post.id,
@@ -3038,12 +3161,15 @@ export async function getProfileActivity(
   }
 
   const [
+    profile,
+    allPosts,
     myPostIdsRes,
     myRepliesRes,
-    myStoriesRes,
     followsRes,
     profilesRes,
   ] = await Promise.all([
+    ensureProfileExists(normalized),
+    listFeedPosts(normalized),
     supabase
       .from("posts")
       .select("id")
@@ -3058,13 +3184,6 @@ export async function getProfileActivity(
       .order("created_at", { ascending: false })
       .limit(100)
       .returns<ReplyRow[]>(),
-    supabase
-      .from("stories")
-      .select("*")
-      .eq("author_email", normalized)
-      .order("created_at", { ascending: false })
-      .limit(50)
-      .returns<StoryRow[]>(),
     supabase
       .from("profile_follows")
       .select("follower_email, following_email")
@@ -3087,11 +3206,6 @@ export async function getProfileActivity(
       `Failed to load user replies: ${myRepliesRes.error.message}`
     );
   }
-  if (myStoriesRes.error) {
-    throw new Error(
-      `Failed to load user stories: ${myStoriesRes.error.message}`
-    );
-  }
   if (followsRes.error) {
     throw new Error(
       `Failed to load follow relationships: ${followsRes.error.message}`
@@ -3112,12 +3226,23 @@ export async function getProfileActivity(
 
   const myReplyRows = myRepliesRes.data ?? [];
   const replyLikeCounts = new Map<string, number>();
-  if (myReplyRows.length > 0) {
-    const myReplyIds = myReplyRows.map((row) => row.id);
+  const missingReplyIds: string[] = [];
+
+  for (const row of myReplyRows) {
+    const parentPost = postById.get(row.post_id);
+    const matchingReply = parentPost?.replies.find((r) => r.id === row.id);
+    if (matchingReply) {
+      replyLikeCounts.set(row.id, matchingReply.likes);
+    } else {
+      missingReplyIds.push(row.id);
+    }
+  }
+
+  if (missingReplyIds.length > 0) {
     const { data: replyLikesData, error: replyLikesErr } = await supabase
       .from("post_reply_likes")
       .select("reply_id")
-      .in("reply_id", myReplyIds)
+      .in("reply_id", missingReplyIds)
       .returns<Array<{ reply_id: string }>>();
 
     if (replyLikesErr) {
@@ -3154,23 +3279,8 @@ export async function getProfileActivity(
   });
 
   const photos: ProfilePhotoItem[] = [];
-  (myStoriesRes.data ?? []).forEach((story) => {
-    if (story.media_url || story.media_gradient) {
-      photos.push({
-        id: `story-${story.id}`,
-        targetId: story.id,
-        source: "story",
-        mediaUrl: story.media_url ?? undefined,
-        gradient: story.media_gradient,
-        caption: story.caption,
-        campusSpot: story.campus_spot,
-        createdAt: formatRelativeTime(story.created_at),
-        visibility: story.visibility ?? "public",
-      });
-    }
-  });
   myPosts.forEach((post) => {
-    if (post.mediaUrl || post.kind === "snap" || post.imageGradient) {
+    if (post.mediaUrl) {
       photos.push({
         id: `post-${post.id}`,
         targetId: post.id,
@@ -3666,4 +3776,157 @@ export function incrementOtpAttempts(email: string): number {
 
 export function deleteOtpChallenge(email: string): void {
   otpStore.delete(email.trim().toLowerCase());
+}
+
+export async function listMusicTwinsForViewer(
+  viewerEmail?: string | null
+): Promise<{
+  unlocked: boolean;
+  viewerProfile: UserProfile | null;
+  twins: MusicTwinProfile[];
+}> {
+  const normalizedViewer = viewerEmail?.trim().toLowerCase() ?? null;
+  const supabase = getSupabaseAdmin();
+
+  if (!supabase) {
+    const viewerProfile = normalizedViewer
+      ? fallbackProfiles.get(normalizedViewer) ?? null
+      : null;
+    const unlocked = isMusicCardSetupComplete(viewerProfile);
+    const followingSet = normalizedViewer
+      ? fallbackFollows.get(normalizedViewer) ?? new Set<string>()
+      : new Set<string>();
+
+    const twins: MusicTwinProfile[] = SEED_MUSIC_TWINS.map((twin) => {
+      const twinEmail = `${twin.handle.replace(/^@/, "")}@student.hau.edu.ph`.toLowerCase();
+      return {
+        ...twin,
+        email: twinEmail,
+        matchPercent: unlocked ? twin.matchPercent : -1,
+        connected: followingSet.has(twinEmail) || twin.connected,
+      };
+    });
+    return { unlocked, viewerProfile, twins };
+  }
+
+  const [viewerRowRes, candidatesRes, followsRes] = await Promise.all([
+    normalizedViewer
+      ? supabase
+          .from("profiles")
+          .select("*")
+          .eq("email", normalizedViewer)
+          .maybeSingle<ProfileRow>()
+      : Promise.resolve({ data: null as ProfileRow | null, error: null }),
+    supabase
+      .from("profiles")
+      .select("*")
+      .limit(60)
+      .returns<ProfileRow[]>(),
+    normalizedViewer
+      ? supabase
+          .from("profile_follows")
+          .select("following_email")
+          .eq("follower_email", normalizedViewer)
+          .returns<Array<{ following_email: string }>>()
+      : Promise.resolve({
+          data: [] as Array<{ following_email: string }>,
+          error: null,
+        }),
+  ]);
+
+  if (candidatesRes.error) {
+    throw new Error(
+      `Failed to load Music Twin profiles: ${candidatesRes.error.message}`
+    );
+  }
+
+  const viewerProfile = viewerRowRes.data
+    ? mapProfileRow(viewerRowRes.data)
+    : null;
+  const unlocked = isMusicCardSetupComplete(viewerProfile);
+  const viewerCard =
+    viewerProfile && unlocked ? buildDefaultMusicCard(viewerProfile) : null;
+
+  const followingSet = new Set(
+    (followsRes.data ?? []).map((row) => row.following_email.toLowerCase())
+  );
+
+  const candidateRows = (candidatesRes.data ?? []).filter((row) => {
+    const emailLower = row.email.trim().toLowerCase();
+    if (normalizedViewer && emailLower === normalizedViewer) return false;
+    const hasCard = Boolean(row.music_card?.topTrack?.title?.trim());
+    const hasTracks =
+      Array.isArray(row.top_tracks) &&
+      row.top_tracks.some((t) => Boolean(t?.trim()));
+    return hasCard || hasTracks;
+  });
+
+  const twins: MusicTwinProfile[] = candidateRows.map((row) => {
+    const candidate = mapProfileRow(row);
+    const candidateCard = buildDefaultMusicCard(candidate);
+    const provider: MusicTwinProfile["provider"] = candidateCard.lastfmUsername
+      ? "lastfm"
+      : candidate.connectedMusicProviders.includes("spotify")
+        ? "spotify"
+        : candidate.connectedMusicProviders.includes("apple")
+          ? "apple"
+          : "haumeyt";
+
+    const compat =
+      unlocked && viewerProfile && viewerCard
+        ? computeMusicTwinCompatibility(
+            viewerProfile,
+            viewerCard,
+            candidate,
+            candidateCard
+          )
+        : null;
+
+    return {
+      id: candidate.id,
+      email: candidate.email,
+      name: `${candidate.firstName} ${candidate.lastName}`.trim(),
+      handle: candidate.handle,
+      college: candidate.college,
+      course: candidate.course,
+      avatarUrl: candidate.avatarUrl || "/images/accountant.svg",
+      provider,
+      matchPercent: compat ? compat.matchPercent : -1,
+      listeningAura: candidateCard.listeningAura,
+      vibeTags: candidateCard.vibeTags,
+      topTrack: {
+        id: candidateCard.topTrack.id,
+        title: candidateCard.topTrack.title,
+        artist: candidateCard.topTrack.artist,
+        albumColor: candidateCard.topTrack.albumColor,
+        duration: candidateCard.topTrack.duration,
+        artworkUrl: candidateCard.topTrack.artworkUrl,
+        previewUrl: candidateCard.topTrack.previewUrl,
+        genre: candidateCard.topTrack.genre,
+      },
+      sharedTracks: candidateCard.favoriteTracks.map((track) => ({
+        id: track.id,
+        title: track.title,
+        artist: track.artist,
+        albumColor: track.albumColor,
+        duration: track.duration,
+        artworkUrl: track.artworkUrl,
+        previewUrl: track.previewUrl,
+        genre: track.genre,
+      })),
+      rfidCode: candidate.rfidTagId ?? "HAU-2026-0000",
+      connected: followingSet.has(candidate.email.toLowerCase()),
+      accentTheme: candidateCard.accentTheme,
+      lastfmUsername: candidateCard.lastfmUsername,
+      topArtists: candidateCard.topArtists,
+      sharedArtists: compat?.sharedArtists,
+      sharedVibes: compat?.sharedVibes,
+    };
+  });
+
+  if (unlocked) {
+    twins.sort((a, b) => b.matchPercent - a.matchPercent);
+  }
+
+  return { unlocked, viewerProfile, twins };
 }
