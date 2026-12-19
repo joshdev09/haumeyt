@@ -581,7 +581,7 @@ export function RfidReaderCanvas({
     <div
       ref={containerRef}
       aria-hidden="true"
-      className="relative mx-auto aspect-[16/11] w-full max-w-[360px] data-[fallback=true]:flex data-[fallback=true]:items-center data-[fallback=true]:justify-center data-[fallback=true]:rounded-2xl data-[fallback=true]:border data-[fallback=true]:border-zinc-800 data-[fallback=true]:bg-zinc-900 data-[fallback=true]:text-white"
+      className="relative mx-auto aspect-[16/11] w-full max-w-[340px] overflow-hidden data-[fallback=true]:flex data-[fallback=true]:items-center data-[fallback=true]:justify-center data-[fallback=true]:rounded-2xl data-[fallback=true]:border data-[fallback=true]:border-zinc-800 data-[fallback=true]:bg-zinc-900 data-[fallback=true]:text-white"
     />
   );
 }

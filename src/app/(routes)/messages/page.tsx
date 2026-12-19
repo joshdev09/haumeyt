@@ -1,6 +1,10 @@
 import type { Metadata } from "next";
+import { MessagesConstructionCover } from "@/components/MessagesConstructionCover";
 import { MessagesExperience } from "@/components/MessagesExperience";
 import { PageTransition } from "@/components/PageTransition";
+
+// Set to false to remove the construction cover and reveal MessagesExperience.
+const SHOW_MESSAGES_CONSTRUCTION_COVER = true;
 
 export const metadata: Metadata = {
   title: "Messages | HAUmeyt",
@@ -11,7 +15,11 @@ export const metadata: Metadata = {
 export default function MessagesPage() {
   return (
     <PageTransition>
-      <MessagesExperience />
+      {SHOW_MESSAGES_CONSTRUCTION_COVER ? (
+        <MessagesConstructionCover />
+      ) : (
+        <MessagesExperience />
+      )}
     </PageTransition>
   );
 }

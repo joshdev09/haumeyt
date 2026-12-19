@@ -190,7 +190,7 @@ export function AuthGate({ children }: AuthGateProps) {
         <main
           id="main-content"
           tabIndex={-1}
-          className="flex-1 pb-28 focus:outline-none md:pb-0 md:pl-64"
+          className="w-full min-w-0 flex-1 overflow-x-clip pb-28 focus:outline-none md:pb-0 md:pl-64"
         >
           {children}
         </main>

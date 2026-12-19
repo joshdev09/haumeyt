@@ -3,7 +3,6 @@
 import {
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -11,6 +10,7 @@ import {
 } from "react";
 import Link from "next/link";
 import Image from "next/image";
+import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
   AlertTriangle,
@@ -206,6 +206,8 @@ const focusRingClasses =
 const focusRingDarkClasses =
   "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E5A823]";
 
+const NFC_CAMERA_FALLBACK_DELAY_MS = 10000;
+
 export function TapIdExperience() {
   const prefersReducedMotion = useReducedMotion();
   const storedProfile = useSyncExternalStore(
@@ -232,12 +234,14 @@ export function TapIdExperience() {
     null
   );
   const [nfcSerialNote, setNfcSerialNote] = useState<string | null>(null);
-  const [nfcNoticeDismissed, setNfcNoticeDismissed] = useState(false);
   const [nfcRuntimeException, setNfcRuntimeException] =
     useState<NfcExceptionState | null>(null);
   const [lookingUpTag, setLookingUpTag] = useState(false);
   const [linkingTag, setLinkingTag] = useState(false);
   const [linkTagError, setLinkTagError] = useState<string | null>(null);
+  const [nfcNeedsTap, setNfcNeedsTap] = useState(false);
+  const [nfcTimedOut, setNfcTimedOut] = useState(false);
+  const [nfcAttemptKey, setNfcAttemptKey] = useState(0);
 
   // Camera ID scanner state
   const [cameraFacing, setCameraFacing] = useState<"environment" | "user">(
@@ -289,31 +293,11 @@ export function TapIdExperience() {
     };
   }, [stopCameraStream]);
 
-  // Derived modal visibility avoids synchronous setState inside useEffect
-  const showUnsupportedModal =
-    env.hydrated &&
-    env.isMobile &&
-    !env.nfcSupported &&
-    scannerMode === "nfc" &&
-    !nfcNoticeDismissed;
-
-  const activeNfcModal: NfcExceptionState | null = useMemo(
-    () =>
-      nfcRuntimeException ??
-      (showUnsupportedModal
-        ? {
-            title: "NFC scanning isn't supported in this browser",
-            message:
-              "This mobile browser does not expose Web NFC hardware reading. Use your camera to scan an official Holy Angel University Student ID instead.",
-          }
-        : null),
-    [nfcRuntimeException, showUnsupportedModal]
-  );
+  const activeNfcModal: NfcExceptionState | null = nfcRuntimeException;
 
   const handleCloseNfcModal = useCallback(() => {
     playAsmrSfx("click");
     setNfcRuntimeException(null);
-    setNfcNoticeDismissed(true);
   }, []);
 
   const handleSwitchToCamera = useCallback(() => {
@@ -322,7 +306,8 @@ export function TapIdExperience() {
     abortControllerRef.current = null;
     setScanState("idle");
     setNfcRuntimeException(null);
-    setNfcNoticeDismissed(true);
+    setNfcTimedOut(false);
+    setNfcNeedsTap(false);
     setCameraRejection(null);
     setCameraVerified(null);
     setCameraErrorMessage(null);
@@ -338,6 +323,9 @@ export function TapIdExperience() {
     setCameraVerified(null);
     setCameraErrorMessage(null);
     setCameraProgress("");
+    setNfcTimedOut(false);
+    setNfcNeedsTap(false);
+    setNfcAttemptKey((prev) => prev + 1);
     setScannerMode("nfc");
   }, [stopCameraStream]);
 
@@ -482,52 +470,69 @@ export function TapIdExperience() {
     }
   }
 
-  async function handleRealNfcScan() {
-    if (!env.nfcSupported) {
-      playAsmrSfx("click");
-      setNfcNoticeDismissed(false);
-      return;
-    }
+  const startNfcScan = useCallback(
+    async (options?: { silentGestureError?: boolean }) => {
+      if (!env.nfcSupported) {
+        if (!options?.silentGestureError) {
+          playAsmrSfx("click");
+          setNfcRuntimeException({
+            title: "NFC scanning isn't supported in this browser",
+            message:
+              "This mobile browser does not expose Web NFC hardware reading. Use your camera to scan an official Holy Angel University Student ID instead.",
+          });
+        }
+        return;
+      }
 
-    const win = window as WindowWithNdef;
-    if (!win.NDEFReader) {
-      setNfcRuntimeException({
-        title: "NFC scanning isn't supported in this browser",
-        message:
-          "Web NFC is unavailable here. Use your camera to scan an official HAU Student ID instead.",
-      });
-      return;
-    }
+      const win = window as WindowWithNdef;
+      if (!win.NDEFReader) {
+        if (options?.silentGestureError) {
+          setNfcNeedsTap(true);
+          return;
+        }
+        setNfcRuntimeException({
+          title: "NFC scanning isn't supported in this browser",
+          message:
+            "Web NFC is unavailable here. Use your camera to scan an official HAU Student ID instead.",
+        });
+        return;
+      }
 
-    abortControllerRef.current?.abort();
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
+      abortControllerRef.current?.abort();
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
 
-    playAsmrSfx("tap");
-    setNfcRuntimeException(null);
-    setNfcSerialNote(null);
-    setScannedStudent(null);
-    setScannedRawTag(null);
-    setCameraVerified(null);
-    setMusicTwinOpen(false);
-    setScanState("scanning");
+      if (!options?.silentGestureError) {
+        playAsmrSfx("tap");
+      }
+      setNfcRuntimeException(null);
+      setNfcSerialNote(null);
+      setNfcNeedsTap(false);
+      setNfcTimedOut(false);
+      setNfcAttemptKey((prev) => prev + 1);
+      setScannedStudent(null);
+      setScannedRawTag(null);
+      setCameraVerified(null);
+      setMusicTwinOpen(false);
+      setScanState("scanning");
 
-    try {
-      const reader = new win.NDEFReader();
+      try {
+        const reader = new win.NDEFReader();
 
-      const cleanupListeners = () => {
-        reader.removeEventListener?.("reading", onReading);
-        reader.removeEventListener?.("readingerror", onReadingError);
-      };
+        const cleanupListeners = () => {
+          reader.removeEventListener?.("reading", onReading);
+          reader.removeEventListener?.("readingerror", onReadingError);
+        };
 
-      const onReading = async (event: WebNdefReadingEvent) => {
-        cleanupListeners();
-        abortControllerRef.current = null;
+        const onReading = async (event: WebNdefReadingEvent) => {
+          cleanupListeners();
+          abortControllerRef.current = null;
 
-        const textPayload = decodeNdefText(event.message?.records ?? []);
-        const serial = event.serialNumber?.trim() ?? "";
-        setLinkTagError(null);
-        setLookingUpTag(true);
+          const textPayload = decodeNdefText(event.message?.records ?? []);
+          const serial = event.serialNumber?.trim() ?? "";
+          setLinkTagError(null);
+          setNfcTimedOut(false);
+          setLookingUpTag(true);
 
         try {
           const res = await fetch(
@@ -634,20 +639,80 @@ export function TapIdExperience() {
         return;
       }
       setScanState("idle");
+      if (options?.silentGestureError) {
+        setNfcNeedsTap(true);
+        return;
+      }
       setNfcRuntimeException({
         title: "NFC scanning couldn't start",
         message:
           "Make sure NFC is enabled in your phone settings and browser permission is allowed, or switch to Camera ID Scan.",
       });
     }
-  }
+  },
+  [env.nfcSupported]
+);
 
-  function handleCancelScan() {
-    playAsmrSfx("click");
-    abortControllerRef.current?.abort();
-    abortControllerRef.current = null;
-    setScanState("idle");
-  }
+  // Auto-start NFC listening silently when entering the mobile NFC scanner
+  useEffect(() => {
+    const isShowingResult =
+      (scannerMode === "nfc" && scanState === "scanned") ||
+      Boolean(cameraVerified);
+    if (
+      !env.hydrated ||
+      !env.isMobile ||
+      !env.nfcSupported ||
+      scannerMode !== "nfc" ||
+      scanState !== "idle" ||
+      isShowingResult ||
+      nfcNeedsTap
+    ) {
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      void startNfcScan({ silentGestureError: true });
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [
+    env.hydrated,
+    env.isMobile,
+    env.nfcSupported,
+    scannerMode,
+    scanState,
+    cameraVerified,
+    nfcNeedsTap,
+    startNfcScan,
+  ]);
+
+  // If no NFC tag is detected after a long period, prompt to use camera instead
+  useEffect(() => {
+    const isShowingResult =
+      (scannerMode === "nfc" && scanState === "scanned") ||
+      Boolean(cameraVerified);
+    if (
+      !env.hydrated ||
+      !env.isMobile ||
+      scannerMode !== "nfc" ||
+      isShowingResult ||
+      lookingUpTag
+    ) {
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      setNfcTimedOut(true);
+    }, NFC_CAMERA_FALLBACK_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [
+    env.hydrated,
+    env.isMobile,
+    scannerMode,
+    scanState,
+    cameraVerified,
+    lookingUpTag,
+    nfcAttemptKey,
+  ]);
 
   async function handleCaptureAndVerify() {
     const video = videoRef.current;
@@ -771,6 +836,9 @@ export function TapIdExperience() {
     setNfcSerialNote(null);
     setLinkTagError(null);
     setLookingUpTag(false);
+    setNfcTimedOut(false);
+    setNfcNeedsTap(false);
+    setNfcAttemptKey((prev) => prev + 1);
     if (scannerMode === "camera") {
       setCameraStatus("starting");
       setCameraRetryNonce((prev) => prev + 1);
@@ -851,9 +919,9 @@ export function TapIdExperience() {
       : cameraVerified?.collegeName ?? "Holy Angel University";
 
   return (
-    <div className="mx-auto flex w-full max-w-4xl flex-col px-4 py-5 sm:px-6 md:min-h-dvh md:py-5">
+    <div className="mx-auto flex w-full min-w-0 max-w-4xl flex-col overflow-x-clip px-3.5 py-4 sm:px-6 md:min-h-dvh md:py-5">
       {/* Top Editorial Header */}
-      <header className="mb-6 flex flex-col gap-3 border-b border-zinc-200 pb-5 sm:flex-row sm:items-end sm:justify-between md:mb-4 md:pb-4">
+      <header className="mb-4 flex flex-col gap-3 border-b border-zinc-200 pb-4 sm:flex-row sm:items-end sm:justify-between md:mb-4 md:pb-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-zinc-950 sm:text-3xl">
             Tap ID Connect
@@ -864,7 +932,7 @@ export function TapIdExperience() {
           </p>
         </div>
 
-        <div className="inline-flex shrink-0 items-center gap-3 rounded-2xl border border-zinc-200 bg-white px-4 py-3 shadow-xs">
+        <div className="inline-flex max-w-full min-w-0 shrink-0 items-center gap-3 rounded-2xl border border-zinc-200 bg-white px-3.5 py-2.5 shadow-xs sm:px-4 sm:py-3">
           <Image
             src={currentUser.avatarUrl || DEMO_USER_PROFILE.avatarUrl}
             alt={`${currentUser.firstName} ${currentUser.lastName}`}
@@ -873,9 +941,9 @@ export function TapIdExperience() {
             unoptimized
             className="h-10 w-10 shrink-0 rounded-full object-cover ring-1 ring-zinc-200"
           />
-          <div className="leading-tight">
+          <div className="min-w-0 leading-tight">
             <p className="text-xs font-medium text-zinc-700">Your Active Tag</p>
-            <p className="mt-0.5 text-sm font-semibold whitespace-nowrap text-zinc-950 tabular-nums">
+            <p className="mt-0.5 truncate text-sm font-semibold text-zinc-950 tabular-nums">
               {isUserTagUnlinked ? "Tap your ID to link" : userTag}
             </p>
           </div>
@@ -1136,55 +1204,38 @@ export function TapIdExperience() {
                   prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -8 }
                 }
                 transition={{ duration: prefersReducedMotion ? 0 : 0.2 }}
-                className="overflow-hidden rounded-3xl border border-zinc-200 bg-white shadow-xs"
+                className="overflow-hidden rounded-3xl border border-zinc-200 bg-white px-4 pt-6 pb-8 text-center shadow-xs"
               >
-                {/* High-Contrast Top Status Bar (Icon + Text, never color alone) */}
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 bg-zinc-50 px-5 py-3.5">
-                  <div className="inline-flex items-center gap-2 text-xs font-semibold">
-                    {!env.nfcSupported ? (
-                      <>
-                        <WifiOff
-                          className="h-4 w-4 text-amber-900"
-                          strokeWidth={1.5}
-                          aria-hidden="true"
-                        />
-                        <span className="text-amber-900">NFC Unavailable</span>
-                      </>
-                    ) : scanState === "scanning" ? (
-                      <>
-                        <Wifi
-                          className="h-4 w-4 text-emerald-800"
-                          strokeWidth={1.5}
-                          aria-hidden="true"
-                        />
-                        <span className="text-emerald-800">Scanning for ID</span>
-                      </>
-                    ) : (
-                      <>
-                        <Wifi
-                          className="h-4 w-4 text-zinc-900"
-                          strokeWidth={1.5}
-                          aria-hidden="true"
-                        />
-                        <span className="text-zinc-900">Reader Ready</span>
-                      </>
-                    )}
-                  </div>
-                  <span className="text-xs font-semibold text-zinc-700 tabular-nums">
-                    HAU RFID · 13.56 MHz
-                  </span>
-                </div>
-
                 {/* 3D Matte-Black Hardware RFID Reader Stage */}
-                <div className="bg-white px-4 pt-5 pb-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!env.nfcSupported || scanState !== "scanning" || nfcNeedsTap) {
+                      void startNfcScan();
+                    }
+                  }}
+                  aria-label={
+                    lookingUpTag
+                      ? "Checking HAU profile for tapped ID"
+                      : !env.nfcSupported
+                        ? "NFC unavailable. Tap for options."
+                        : scanState === "scanning"
+                          ? "NFC scanner active. Hold your HAU ID near the back of your phone."
+                          : "Tap to start NFC scanner"
+                  }
+                  className={cn(
+                    "block w-full cursor-pointer rounded-2xl bg-white transition active:scale-[0.99]",
+                    focusRingClasses
+                  )}
+                >
                   <RfidReaderCanvas
                     scanState={scanState}
                     nfcSupported={env.nfcSupported}
                   />
-                </div>
+                </button>
 
-                {/* Clear WCAG 2.2 AA Instructions & Controls */}
-                <div className="px-5 pt-2 pb-6 text-center">
+                {/* Minimalist Instructions & Delayed Camera Fallback */}
+                <div className="px-2 pt-3 text-center">
                   <div aria-live="polite">
                     <h2
                       id="tap-nfc-scanner-heading"
@@ -1194,66 +1245,58 @@ export function TapIdExperience() {
                         ? "Checking HAU profile..."
                         : scanState === "scanning"
                           ? "Hold HAU ID near your phone"
-                          : "Tap HAU Student ID"}
+                          : nfcNeedsTap
+                            ? "Tap scanner to start"
+                            : "Tap HAU Student ID"}
                     </h2>
-                    <p className="mx-auto mt-2 max-w-sm text-sm leading-relaxed text-zinc-700">
-                      {!env.nfcSupported
-                        ? "Web NFC is unavailable on this browser. Switch to Camera ID Scan to verify an official HAU Student ID."
-                        : lookingUpTag
-                          ? "Looking up the linked Angelite profile for this ID."
-                          : scanState === "scanning"
-                            ? "Keep the physical HAU student ID card steady against the back of your device."
-                            : "Start the reader and tap a physical HAU student ID card on the back of your phone."}
+                    <p className="mx-auto mt-2 max-w-xs text-sm leading-relaxed text-zinc-700">
+                      {lookingUpTag
+                        ? "Looking up the linked Angelite profile for this ID."
+                        : nfcNeedsTap
+                          ? "Tap the scanner above, then hold your HAU ID behind your phone."
+                          : "Hold your physical HAU ID card against the back of your phone."}
                     </p>
                   </div>
 
-                  {/* Scanner Bottom Controls */}
-                  <div className="mt-6 flex flex-col gap-3">
-                    {scanState === "scanning" ? (
-                      <button
-                        type="button"
-                        onClick={handleCancelScan}
-                        className={cn(
-                          "inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-full border border-zinc-400 bg-white px-6 text-sm font-semibold text-zinc-950 transition hover:bg-zinc-50",
-                          focusRingClasses
-                        )}
+                  <AnimatePresence>
+                    {nfcTimedOut && !lookingUpTag && (
+                      <motion.div
+                        key="camera-fallback-prompt"
+                        initial={
+                          prefersReducedMotion ? false : { opacity: 0, y: 6 }
+                        }
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={
+                          prefersReducedMotion
+                            ? { opacity: 0 }
+                            : { opacity: 0, y: 4 }
+                        }
+                        transition={{
+                          duration: prefersReducedMotion ? 0 : 0.22,
+                        }}
+                        className="mt-6 flex flex-col items-center gap-2.5"
                       >
-                        <span>Cancel Scan</span>
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={handleRealNfcScan}
-                        className={cn(
-                          "inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-[#7B1113] px-6 text-sm font-semibold text-white transition hover:bg-[#5E0D0F]",
-                          focusRingClasses
-                        )}
-                      >
-                        <Wifi
-                          className="h-4 w-4"
-                          strokeWidth={1.5}
-                          aria-hidden="true"
-                        />
-                        <span>Start NFC Scan</span>
-                      </button>
+                        <p className="text-xs font-medium text-zinc-600">
+                          Not detecting your ID?
+                        </p>
+                        <button
+                          type="button"
+                          onClick={handleSwitchToCamera}
+                          className={cn(
+                            "inline-flex min-h-[48px] cursor-pointer items-center justify-center gap-2 rounded-full bg-[#7B1113] px-6 text-sm font-semibold text-white transition hover:bg-[#5E0D0F]",
+                            focusRingClasses
+                          )}
+                        >
+                          <Camera
+                            className="h-4 w-4"
+                            strokeWidth={1.5}
+                            aria-hidden="true"
+                          />
+                          <span>Use camera instead</span>
+                        </button>
+                      </motion.div>
                     )}
-
-                    <button
-                      type="button"
-                      onClick={handleSwitchToCamera}
-                      className={cn(
-                        "inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-full border border-zinc-400 bg-white px-6 text-sm font-semibold text-zinc-950 transition hover:bg-zinc-50",
-                        focusRingClasses
-                      )}
-                    >
-                      <Camera
-                        className="h-4 w-4"
-                        strokeWidth={1.5}
-                        aria-hidden="true"
-                      />
-                      <span>Use Camera Scan</span>
-                    </button>
-                  </div>
+                  </AnimatePresence>
                 </div>
               </motion.section>
             )}
@@ -2201,104 +2244,115 @@ export function TapIdExperience() {
       )}
 
       {/* NFC Exception Modal (unsupported browser or runtime NFC error) */}
-      <AnimatePresence>
-        {activeNfcModal && (
-          <motion.div
-            key="nfc-exception-backdrop"
-            initial={prefersReducedMotion ? false : { opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: prefersReducedMotion ? 0 : 0.18 }}
-            onClick={handleCloseNfcModal}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
-          >
-            <motion.div
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="nfc-exception-heading"
-              aria-describedby="nfc-exception-desc"
-              initial={
-                prefersReducedMotion ? false : { opacity: 0, scale: 0.95, y: 8 }
-              }
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={
-                prefersReducedMotion
-                  ? { opacity: 0 }
-                  : { opacity: 0, scale: 0.96, y: 6 }
-              }
-              transition={{ duration: prefersReducedMotion ? 0 : 0.2 }}
-              onClick={(event) => event.stopPropagation()}
-              className="relative w-full max-w-sm rounded-3xl border border-zinc-200 bg-white p-6 text-center shadow-2xl"
-            >
-              <button
-                type="button"
-                onClick={handleCloseNfcModal}
-                aria-label="Close dialog"
-                className={cn(
-                  "absolute top-3 right-3 inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full text-zinc-700 transition hover:bg-zinc-100 hover:text-zinc-950",
-                  focusRingClasses
-                )}
-              >
-                <X className="h-5 w-5" strokeWidth={1.5} aria-hidden="true" />
-              </button>
-
-              <SadIllustration className="mx-auto mt-2 h-24 w-auto text-zinc-950" />
-
-              <h2
-                id="nfc-exception-heading"
-                className="mt-4 text-xl font-bold tracking-tight text-zinc-950"
-              >
-                {activeNfcModal.title}
-              </h2>
-
-              <p className="mt-2 inline-flex items-center justify-center gap-1.5 text-sm font-medium text-[#7B1113]">
-                <WifiOff
-                  className="h-4 w-4"
-                  strokeWidth={1.5}
-                  aria-hidden="true"
-                />
-                <span>Web NFC unavailable</span>
-              </p>
-
-              <p
-                id="nfc-exception-desc"
-                className="mt-3 text-sm leading-relaxed text-zinc-700"
-              >
-                {activeNfcModal.message}
-              </p>
-
-              <div className="mt-6 flex flex-col gap-2.5">
-                <button
-                  type="button"
-                  onClick={handleSwitchToCamera}
-                  className={cn(
-                    "inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-[#7B1113] px-5 text-sm font-semibold text-white transition hover:bg-[#5E0D0F]",
-                    focusRingClasses
-                  )}
-                >
-                  <Camera
-                    className="h-4 w-4"
-                    strokeWidth={1.5}
-                    aria-hidden="true"
-                  />
-                  <span>Use Camera Scan Instead</span>
-                </button>
-
-                <button
-                  type="button"
+      {env.hydrated && typeof document !== "undefined"
+        ? createPortal(
+            <AnimatePresence>
+              {activeNfcModal && (
+                <motion.div
+                  key="nfc-exception-backdrop"
+                  initial={prefersReducedMotion ? false : { opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: prefersReducedMotion ? 0 : 0.18 }}
                   onClick={handleCloseNfcModal}
-                  className={cn(
-                    "inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center rounded-full border border-zinc-400 bg-white px-5 text-sm font-semibold text-zinc-950 transition hover:bg-zinc-50",
-                    focusRingClasses
-                  )}
+                  className="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
                 >
-                  Close
-                </button>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+                  <motion.div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="nfc-exception-heading"
+                    aria-describedby="nfc-exception-desc"
+                    initial={
+                      prefersReducedMotion
+                        ? false
+                        : { opacity: 0, scale: 0.95, y: 8 }
+                    }
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    exit={
+                      prefersReducedMotion
+                        ? { opacity: 0 }
+                        : { opacity: 0, scale: 0.96, y: 6 }
+                    }
+                    transition={{ duration: prefersReducedMotion ? 0 : 0.2 }}
+                    onClick={(event) => event.stopPropagation()}
+                    className="relative max-h-[calc(100dvh-2rem)] w-full max-w-[min(24rem,calc(100vw-2rem))] overflow-y-auto rounded-3xl border border-zinc-200 bg-white p-5 text-center shadow-2xl sm:p-6"
+                  >
+                    <button
+                      type="button"
+                      onClick={handleCloseNfcModal}
+                      aria-label="Close dialog"
+                      className={cn(
+                        "absolute top-3 right-3 inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full text-zinc-700 transition hover:bg-zinc-100 hover:text-zinc-950",
+                        focusRingClasses
+                      )}
+                    >
+                      <X
+                        className="h-5 w-5"
+                        strokeWidth={1.5}
+                        aria-hidden="true"
+                      />
+                    </button>
+
+                    <SadIllustration className="mx-auto mt-2 h-24 w-auto text-zinc-950" />
+
+                    <h2
+                      id="nfc-exception-heading"
+                      className="mt-4 text-xl font-bold tracking-tight text-zinc-950"
+                    >
+                      {activeNfcModal.title}
+                    </h2>
+
+                    <p className="mt-2 inline-flex items-center justify-center gap-1.5 text-sm font-medium text-[#7B1113]">
+                      <WifiOff
+                        className="h-4 w-4"
+                        strokeWidth={1.5}
+                        aria-hidden="true"
+                      />
+                      <span>Web NFC unavailable</span>
+                    </p>
+
+                    <p
+                      id="nfc-exception-desc"
+                      className="mt-3 text-sm leading-relaxed text-zinc-700"
+                    >
+                      {activeNfcModal.message}
+                    </p>
+
+                    <div className="mt-6 flex flex-col gap-2.5">
+                      <button
+                        type="button"
+                        onClick={handleSwitchToCamera}
+                        className={cn(
+                          "inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-[#7B1113] px-5 text-sm font-semibold text-white transition hover:bg-[#5E0D0F]",
+                          focusRingClasses
+                        )}
+                      >
+                        <Camera
+                          className="h-4 w-4"
+                          strokeWidth={1.5}
+                          aria-hidden="true"
+                        />
+                        <span>Use Camera Scan Instead</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleCloseNfcModal}
+                        className={cn(
+                          "inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center rounded-full border border-zinc-400 bg-white px-5 text-sm font-semibold text-zinc-950 transition hover:bg-zinc-50",
+                          focusRingClasses
+                        )}
+                      >
+                        Close
+                      </button>
+                    </div>
+                  </motion.div>
+                </motion.div>
+              )}
+            </AnimatePresence>,
+            document.body
+          )
+        : null}
     </div>
   );
 }
