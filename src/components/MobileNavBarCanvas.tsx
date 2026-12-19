@@ -27,7 +27,7 @@ const FRAGMENT_SHADER = `
   uniform float uOrbVisible;
   uniform float uStretch;
   uniform float uDip;
-  uniform float uPulse;
+  uniform float uDpr;
 
   float sdRoundedBox(vec2 p, vec2 b, float r) {
     vec2 q = abs(p) - b + r;
@@ -62,36 +62,21 @@ const FRAGMENT_SHADER = `
     float carvedBarSdf = opSmoothSubtraction(cutoutSdf, barSdf, 11.5 * max(uOrbVisible, 0.01));
     float finalBarSdf = mix(barSdf, carvedBarSdf, uOrbVisible);
 
-    // Smoked-glass curved pill base (60px height at bottom of 78px canvas)
-    float barMask = 1.0 - smoothstep(-0.75, 0.75, finalBarSdf);
-    float borderRim = smoothstep(-1.5, -0.45, finalBarSdf) * (1.0 - smoothstep(-0.25, 0.65, finalBarSdf));
-    float topFactor = smoothstep(26.0, 60.0, px.y);
-    float verticalSheen = smoothstep(0.0, barHeight, px.y);
-    float notchProximity = exp(-abs(cutoutSdf) * 0.24) * uPulse * uOrbVisible;
+    // Crisp 1-physical-pixel vector anti-aliasing (flat SVG-like edges)
+    float aa = 0.5 / max(uDpr, 1.0);
 
-    vec3 barColor = vec3(0.085, 0.085, 0.105);
-    barColor += vec3(0.055, 0.055, 0.065) * verticalSheen;
-    barColor += vec3(0.85, 0.86, 0.92) * borderRim * (0.14 + topFactor * 0.14);
-    barColor += vec3(0.482, 0.067, 0.075) * notchProximity * 0.24;
-    float barA = barMask * 0.76;
+    // Flat obsidian translucent glass pill base
+    float barMask = 1.0 - smoothstep(-aa, aa, finalBarSdf);
+    float barStroke = smoothstep(-1.0 - aa, -1.0 + aa, finalBarSdf) * barMask;
+    vec3 barColor = mix(vec3(0.082, 0.086, 0.106), vec3(1.0), barStroke * 0.16);
+    float barA = barMask * 0.78;
 
-    // Satin translucent 3D-lit HAU Maroon orb (#7B1113)
+    // Flat vector HAU Maroon active orb (#7B1113)
     float orbSdf = length(orbScaled) - orbRadius;
-    float orbMask = (1.0 - smoothstep(-0.75, 0.75, orbSdf)) * uOrbVisible;
-    float orbBorder = smoothstep(-1.4, -0.35, orbSdf) * (1.0 - smoothstep(-0.2, 0.65, orbSdf)) * uOrbVisible;
-
-    vec2 norm2d = orbRadius > 0.01 ? orbScaled / orbRadius : vec2(0.0);
-    float r2 = clamp(dot(norm2d, norm2d), 0.0, 1.0);
-    vec3 normal = vec3(norm2d, sqrt(max(0.0, 1.0 - r2)));
-    float diffuse = dot(normal, normalize(vec3(-0.32, 0.55, 0.77)));
-    float rim = pow(1.0 - normal.z, 2.5);
-
-    vec3 maroonBase = vec3(0.482, 0.067, 0.075);
-    vec3 maroonHighlight = vec3(0.65, 0.14, 0.16);
-    vec3 orbColor = mix(maroonBase * 0.88, maroonHighlight, clamp(diffuse * 0.55 + 0.35, 0.0, 1.0));
-    orbColor += vec3(0.16, 0.06, 0.07) * rim * (0.35 + uPulse * 0.4);
-    orbColor += vec3(0.95, 0.82, 0.82) * orbBorder * 0.16;
-    float orbA = orbMask * 0.90;
+    float orbMask = (1.0 - smoothstep(-aa, aa, orbSdf)) * uOrbVisible;
+    float orbStroke = smoothstep(-1.0 - aa, -1.0 + aa, orbSdf) * orbMask;
+    vec3 orbColor = mix(vec3(0.482, 0.067, 0.075), vec3(1.0), orbStroke * 0.12);
+    float orbA = orbMask * 0.94;
 
     // Exact premultiplied Porter-Duff compositing
     vec3 premulBar = barColor * barA;
@@ -145,7 +130,7 @@ export function MobileNavBarCanvas({
     }
 
     container.dataset.fallback = "false";
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
     renderer.setPixelRatio(dpr);
     renderer.setClearColor(0x000000, 0);
 
@@ -169,11 +154,9 @@ export function MobileNavBarCanvas({
     );
     let velocityX = 0;
     let orbVisible = targetIndexRef.current >= 0 ? 1 : 0;
-    let pulse = 0;
     let lastTime = performance.now();
     let rafId = 0;
     let isRunning = false;
-    let lastTargetIndex = targetIndexRef.current;
 
     const uniforms = {
       uResolution: { value: new THREE.Vector2(width, height) },
@@ -181,7 +164,7 @@ export function MobileNavBarCanvas({
       uOrbVisible: { value: orbVisible },
       uStretch: { value: 0 },
       uDip: { value: 0 },
-      uPulse: { value: 0 },
+      uDpr: { value: dpr },
     };
 
     const geometry = new THREE.PlaneGeometry(2, 2);
@@ -205,16 +188,10 @@ export function MobileNavBarCanvas({
       const desiredVisible = desiredIndex >= 0 ? 1 : 0;
       const desiredX = getSlotX(desiredIndex >= 0 ? desiredIndex : 0, width);
 
-      if (desiredIndex !== lastTargetIndex) {
-        lastTargetIndex = desiredIndex;
-        pulse = 1;
-      }
-
       if (reducedMotion) {
         currentX = desiredX;
         velocityX = 0;
         orbVisible = desiredVisible;
-        pulse = 0;
       } else {
         // Subtle, crisp spring physics (non-exaggerated)
         const stiffness = 235;
@@ -224,7 +201,6 @@ export function MobileNavBarCanvas({
         velocityX += accel * dt;
         currentX += velocityX * dt;
         orbVisible += (desiredVisible - orbVisible) * Math.min(1, dt * 12);
-        pulse = Math.max(0, pulse - dt * 2.8);
       }
 
       const speed = Math.abs(velocityX);
@@ -232,7 +208,6 @@ export function MobileNavBarCanvas({
       uniforms.uOrbVisible.value = orbVisible;
       uniforms.uStretch.value = Math.min(0.045, speed * 0.00014);
       uniforms.uDip.value = Math.min(1.6, speed * 0.0024);
-      uniforms.uPulse.value = pulse;
 
       renderer.render(scene, camera);
 
@@ -240,19 +215,16 @@ export function MobileNavBarCanvas({
         reducedMotion ||
         (Math.abs(desiredX - currentX) < 0.15 &&
           speed < 0.8 &&
-          Math.abs(desiredVisible - orbVisible) < 0.01 &&
-          pulse < 0.01);
+          Math.abs(desiredVisible - orbVisible) < 0.01);
 
       if (settled) {
         currentX = desiredX;
         velocityX = 0;
         orbVisible = desiredVisible;
-        pulse = 0;
         uniforms.uActiveX.value = currentX;
         uniforms.uOrbVisible.value = orbVisible;
         uniforms.uStretch.value = 0;
         uniforms.uDip.value = 0;
-        uniforms.uPulse.value = 0;
         renderer.render(scene, camera);
         isRunning = false;
         rafId = 0;

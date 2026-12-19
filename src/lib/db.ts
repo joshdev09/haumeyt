@@ -15,7 +15,9 @@ import type {
   MusicProvider,
   MusicTwinProfile,
   PostKind,
+  PostMediaType,
   PostReply,
+  PostVisibility,
   ProfileActivityPayload,
   ProfileConnectionSummary,
   ProfilePhotoItem,
@@ -805,6 +807,8 @@ if (!globalForSupabase.__haumeytBookmarksFallback) {
   globalForSupabase.__haumeytBookmarksFallback = fallbackBookmarks;
 }
 
+const fallbackPostAuthors = new Map<string, string>();
+
 const fallbackStories =
   globalForSupabase.__haumeytStoriesFallback ?? [...SEED_STORIES];
 if (!globalForSupabase.__haumeytStoriesFallback) {
@@ -908,8 +912,11 @@ interface PostRow {
   campus_spot: string | null;
   mood_tag: string | null;
   hashtags: string[] | null;
+  media_url: string | null;
+  media_type: PostMediaType | null;
   image_gradient: string | null;
   image_label: string | null;
+  visibility?: PostVisibility | null;
   seed_likes: number | null;
   seed_reposts: number | null;
   created_at: string;
@@ -1082,38 +1089,52 @@ export async function listFeedPosts(
   const supabase = getSupabaseAdmin();
 
   if (!supabase) {
-    return runtimePosts.map((post) => {
-      const likeSet = fallbackLikes.get(post.id);
-      const repostSet = fallbackReposts.get(post.id);
-      const bookmarkSet = fallbackBookmarks.get(post.id);
-      return {
-        ...post,
-        likes: post.likes + (likeSet?.size ?? 0),
-        likedByMe: normalizedViewer
-          ? Boolean(likeSet?.has(normalizedViewer))
-          : Boolean(post.likedByMe),
-        reposts: post.reposts + (repostSet?.size ?? 0),
-        repostedByMe: normalizedViewer
-          ? Boolean(repostSet?.has(normalizedViewer))
-          : Boolean(post.repostedByMe),
-        bookmarked: normalizedViewer
-          ? Boolean(bookmarkSet?.has(normalizedViewer))
-          : Boolean(post.bookmarked),
-        replies: post.replies.map((reply) => {
-          const replyLikeSet = fallbackReplyLikes.get(reply.id);
-          return {
-            ...reply,
-            likes: (reply.likes ?? 0) + (replyLikeSet?.size ?? 0),
-            likedByMe: normalizedViewer
-              ? Boolean(replyLikeSet?.has(normalizedViewer))
-              : Boolean(reply.likedByMe),
-          };
-        }),
-      };
-    });
+    return runtimePosts
+      .filter((post) => {
+        const vis: PostVisibility = post.visibility ?? "public";
+        if (vis === "public") return true;
+        const owner = fallbackPostAuthors.get(post.id);
+        if (normalizedViewer && owner === normalizedViewer) return true;
+        if (vis === "only_me") return false;
+        if (!normalizedViewer || !owner) return false;
+        return Boolean(fallbackFollows.get(owner)?.has(normalizedViewer));
+      })
+      .map((post) => {
+        const likeSet = fallbackLikes.get(post.id);
+        const repostSet = fallbackReposts.get(post.id);
+        const bookmarkSet = fallbackBookmarks.get(post.id);
+        return {
+          ...post,
+          visibility: post.visibility ?? "public",
+          likes: post.likes + (likeSet?.size ?? 0),
+          likedByMe: normalizedViewer
+            ? Boolean(likeSet?.has(normalizedViewer))
+            : Boolean(post.likedByMe),
+          reposts: post.reposts + (repostSet?.size ?? 0),
+          repostedByMe: normalizedViewer
+            ? Boolean(repostSet?.has(normalizedViewer))
+            : Boolean(post.repostedByMe),
+          bookmarked: normalizedViewer
+            ? Boolean(bookmarkSet?.has(normalizedViewer))
+            : Boolean(post.bookmarked),
+          authoredByMe: normalizedViewer
+            ? fallbackPostAuthors.get(post.id) === normalizedViewer
+            : false,
+          replies: post.replies.map((reply) => {
+            const replyLikeSet = fallbackReplyLikes.get(reply.id);
+            return {
+              ...reply,
+              likes: (reply.likes ?? 0) + (replyLikeSet?.size ?? 0),
+              likedByMe: normalizedViewer
+                ? Boolean(replyLikeSet?.has(normalizedViewer))
+                : Boolean(reply.likedByMe),
+            };
+          }),
+        };
+      });
   }
 
-  const { data: postRows, error: postsError } = await supabase
+  const { data: rawPostRows, error: postsError } = await supabase
     .from("posts")
     .select("*")
     .order("created_at", { ascending: false })
@@ -1124,7 +1145,53 @@ export async function listFeedPosts(
     throw new Error(`Failed to fetch posts: ${postsError.message}`);
   }
 
-  if (!postRows || postRows.length === 0) {
+  if (!rawPostRows || rawPostRows.length === 0) {
+    return [];
+  }
+
+  // Enforce server-side post visibility ('public' | 'friends' | 'only_me').
+  const friendsAuthorEmails = normalizedViewer
+    ? Array.from(
+        new Set(
+          rawPostRows
+            .filter(
+              (row) =>
+                (row.visibility ?? "public") === "friends" &&
+                row.author_email.toLowerCase() !== normalizedViewer
+            )
+            .map((row) => row.author_email.toLowerCase())
+        )
+      )
+    : [];
+
+  const authorsWhoFollowViewer = new Set<string>();
+  if (normalizedViewer && friendsAuthorEmails.length > 0) {
+    const { data: followRows, error: followsError } = await supabase
+      .from("profile_follows")
+      .select("follower_email")
+      .eq("following_email", normalizedViewer)
+      .in("follower_email", friendsAuthorEmails)
+      .returns<Array<{ follower_email: string }>>();
+
+    if (!followsError && followRows) {
+      followRows.forEach((f) =>
+        authorsWhoFollowViewer.add(f.follower_email.toLowerCase())
+      );
+    }
+  }
+
+  const postRows = rawPostRows.filter((row) => {
+    const vis: PostVisibility = row.visibility ?? "public";
+    if (vis === "public") return true;
+    const authorEmail = row.author_email.toLowerCase();
+    if (normalizedViewer && authorEmail === normalizedViewer) return true;
+    if (vis === "only_me") return false;
+    return Boolean(
+      normalizedViewer && authorsWhoFollowViewer.has(authorEmail)
+    );
+  });
+
+  if (postRows.length === 0) {
     return [];
   }
 
@@ -1302,6 +1369,8 @@ export async function listFeedPosts(
         Array.isArray(row.hashtags) && row.hashtags.length > 0
           ? row.hashtags
           : undefined,
+      mediaUrl: row.media_url ?? undefined,
+      mediaType: row.media_type ?? undefined,
       imageGradient: row.image_gradient ?? undefined,
       imageLabel: row.image_label ?? undefined,
       likes: (row.seed_likes ?? 0) + (likeSet?.size ?? 0),
@@ -1311,10 +1380,291 @@ export async function listFeedPosts(
         ? Boolean(repostSet?.has(normalizedViewer))
         : false,
       bookmarked: bookmarkedPosts.has(row.id),
+      authoredByMe: normalizedViewer
+        ? row.author_email.toLowerCase() === normalizedViewer
+        : false,
+      visibility: row.visibility ?? "public",
       replies: repliesByPost.get(row.id) ?? [],
       createdAt: formatRelativeTime(row.created_at),
     };
   });
+}
+
+export async function getFeedPostById(
+  postId: string,
+  viewerEmail?: string | null
+): Promise<
+  | { status: "ok"; post: FeedPost }
+  | { status: "not_found" }
+  | { status: "forbidden" }
+> {
+  const normalizedViewer = viewerEmail?.trim().toLowerCase() ?? null;
+  const supabase = getSupabaseAdmin();
+
+  if (!supabase || !UUID_REGEX.test(postId)) {
+    const found = runtimePosts.find((p) => p.id === postId);
+    if (!found) {
+      return { status: "not_found" };
+    }
+    const vis: PostVisibility = found.visibility ?? "public";
+    const owner = fallbackPostAuthors.get(found.id);
+    if (vis === "only_me" && (!normalizedViewer || owner !== normalizedViewer)) {
+      return { status: "forbidden" };
+    }
+    if (
+      vis === "friends" &&
+      (!normalizedViewer ||
+        (owner !== normalizedViewer &&
+          (!owner || !fallbackFollows.get(owner)?.has(normalizedViewer))))
+    ) {
+      return { status: "forbidden" };
+    }
+
+    const likeSet = fallbackLikes.get(found.id);
+    const repostSet = fallbackReposts.get(found.id);
+    const bookmarkSet = fallbackBookmarks.get(found.id);
+    return {
+      status: "ok",
+      post: {
+        ...found,
+        visibility: vis,
+        likes: found.likes + (likeSet?.size ?? 0),
+        likedByMe: normalizedViewer
+          ? Boolean(likeSet?.has(normalizedViewer))
+          : Boolean(found.likedByMe),
+        reposts: found.reposts + (repostSet?.size ?? 0),
+        repostedByMe: normalizedViewer
+          ? Boolean(repostSet?.has(normalizedViewer))
+          : Boolean(found.repostedByMe),
+        bookmarked: normalizedViewer
+          ? Boolean(bookmarkSet?.has(normalizedViewer))
+          : Boolean(found.bookmarked),
+        authoredByMe: normalizedViewer
+          ? fallbackPostAuthors.get(found.id) === normalizedViewer
+          : false,
+        replies: found.replies.map((reply) => {
+          const replyLikeSet = fallbackReplyLikes.get(reply.id);
+          return {
+            ...reply,
+            likes: (reply.likes ?? 0) + (replyLikeSet?.size ?? 0),
+            likedByMe: normalizedViewer
+              ? Boolean(replyLikeSet?.has(normalizedViewer))
+              : Boolean(reply.likedByMe),
+          };
+        }),
+      },
+    };
+  }
+
+  const { data: row, error: postError } = await supabase
+    .from("posts")
+    .select("*")
+    .eq("id", postId)
+    .maybeSingle<PostRow>();
+
+  if (postError) {
+    throw new Error(`Failed to fetch post: ${postError.message}`);
+  }
+  if (!row) {
+    return { status: "not_found" };
+  }
+
+  const vis: PostVisibility = row.visibility ?? "public";
+  const authorEmailLower = row.author_email.toLowerCase();
+  if (vis === "only_me") {
+    if (!normalizedViewer || authorEmailLower !== normalizedViewer) {
+      return { status: "forbidden" };
+    }
+  } else if (vis === "friends" && authorEmailLower !== normalizedViewer) {
+    if (!normalizedViewer) {
+      return { status: "forbidden" };
+    }
+    const { data: followRow, error: followError } = await supabase
+      .from("profile_follows")
+      .select("follower_email")
+      .eq("following_email", normalizedViewer)
+      .eq("follower_email", authorEmailLower)
+      .maybeSingle<{ follower_email: string }>();
+
+    if (followError) {
+      throw new Error(`Failed to verify post visibility: ${followError.message}`);
+    }
+    if (!followRow) {
+      return { status: "forbidden" };
+    }
+  }
+
+  const [likesRes, repostsRes, bookmarksRes, repliesRes] = await Promise.all([
+    supabase
+      .from("post_likes")
+      .select("user_email")
+      .eq("post_id", row.id)
+      .returns<Array<{ user_email: string }>>(),
+    supabase
+      .from("post_reposts")
+      .select("user_email")
+      .eq("post_id", row.id)
+      .returns<Array<{ user_email: string }>>(),
+    normalizedViewer
+      ? supabase
+          .from("post_bookmarks")
+          .select("post_id")
+          .eq("user_email", normalizedViewer)
+          .eq("post_id", row.id)
+          .maybeSingle<{ post_id: string }>()
+      : Promise.resolve({ data: null as { post_id: string } | null, error: null }),
+    supabase
+      .from("post_replies")
+      .select("*")
+      .eq("post_id", row.id)
+      .order("created_at", { ascending: true })
+      .returns<ReplyRow[]>(),
+  ]);
+
+  if (likesRes.error) {
+    throw new Error(`Failed to load post likes: ${likesRes.error.message}`);
+  }
+  if (repostsRes.error) {
+    throw new Error(`Failed to load post reposts: ${repostsRes.error.message}`);
+  }
+  if (bookmarksRes.error) {
+    throw new Error(
+      `Failed to load post bookmark: ${bookmarksRes.error.message}`
+    );
+  }
+  if (repliesRes.error) {
+    throw new Error(`Failed to load post replies: ${repliesRes.error.message}`);
+  }
+
+  const replyRows = repliesRes.data ?? [];
+  const replyIds = replyRows.map((r) => r.id);
+
+  const emailSet = new Set<string>();
+  emailSet.add(row.author_email);
+  replyRows.forEach((r) => emailSet.add(r.author_email));
+
+  const [profilesRes, replyLikesRes] = await Promise.all([
+    supabase
+      .from("profiles")
+      .select("*")
+      .in("email", Array.from(emailSet))
+      .returns<ProfileRow[]>(),
+    replyIds.length > 0
+      ? supabase
+          .from("post_reply_likes")
+          .select("reply_id, user_email")
+          .in("reply_id", replyIds)
+          .returns<Array<{ reply_id: string; user_email: string }>>()
+      : Promise.resolve({
+          data: [] as Array<{ reply_id: string; user_email: string }>,
+          error: null,
+        }),
+  ]);
+
+  if (profilesRes.error) {
+    throw new Error(
+      `Failed to load author profiles: ${profilesRes.error.message}`
+    );
+  }
+  if (replyLikesRes.error) {
+    throw new Error(
+      `Failed to load comment likes: ${replyLikesRes.error.message}`
+    );
+  }
+
+  const profileMap = new Map<string, ProfileRow>();
+  (profilesRes.data ?? []).forEach((prof) => {
+    profileMap.set(prof.email, prof);
+  });
+
+  const likeSet = new Set<string>(
+    (likesRes.data ?? []).map((item) => item.user_email)
+  );
+  const repostSet = new Set<string>(
+    (repostsRes.data ?? []).map((item) => item.user_email)
+  );
+
+  const replyLikesByReply = new Map<string, Set<string>>();
+  (replyLikesRes.data ?? []).forEach((item) => {
+    const set = replyLikesByReply.get(item.reply_id) ?? new Set<string>();
+    set.add(item.user_email);
+    replyLikesByReply.set(item.reply_id, set);
+  });
+
+  const replyHandleById = new Map<string, string>();
+  replyRows.forEach((r) => {
+    const prof = profileMap.get(r.author_email);
+    replyHandleById.set(r.id, prof?.handle ?? formatEmailToHandle(r.author_email));
+  });
+
+  const replies: PostReply[] = replyRows.map((r) => {
+    const prof = profileMap.get(r.author_email);
+    const rLikes = replyLikesByReply.get(r.id);
+    return {
+      id: r.id,
+      parentReplyId: r.parent_reply_id ?? undefined,
+      replyToHandle: r.parent_reply_id
+        ? replyHandleById.get(r.parent_reply_id)
+        : undefined,
+      authorName: prof
+        ? `${prof.first_name} ${prof.last_name}`
+        : "Verified Angelite",
+      handle: prof?.handle ?? formatEmailToHandle(r.author_email),
+      avatarUrl: prof?.avatar_url ?? "/images/accountant.svg",
+      text: r.text,
+      likes: rLikes?.size ?? 0,
+      likedByMe: normalizedViewer
+        ? Boolean(rLikes?.has(normalizedViewer))
+        : false,
+      createdAt: formatRelativeTime(r.created_at),
+    };
+  });
+
+  const author = profileMap.get(row.author_email);
+  const college: HauCollege = author?.college ?? "SOC";
+  const isAnon = Boolean(row.is_anonymous);
+
+  return {
+    status: "ok",
+    post: {
+      id: row.id,
+      kind: row.kind,
+      category: row.category,
+      isAnonymous: isAnon,
+      authorName: isAnon
+        ? "Anonymous Angelite"
+        : author
+          ? `${author.first_name} ${author.last_name}`
+          : "Verified Angelite",
+      authorHandle: isAnon
+        ? `@anon-${college.toLowerCase()}`
+        : author?.handle ?? formatEmailToHandle(row.author_email),
+      authorCollege: college,
+      authorAvatar: author?.avatar_url ?? "/images/accountant.svg",
+      content: row.content,
+      campusSpot: row.campus_spot ?? undefined,
+      moodTag: row.mood_tag ?? undefined,
+      hashtags:
+        Array.isArray(row.hashtags) && row.hashtags.length > 0
+          ? row.hashtags
+          : undefined,
+      mediaUrl: row.media_url ?? undefined,
+      mediaType: row.media_type ?? undefined,
+      imageGradient: row.image_gradient ?? undefined,
+      imageLabel: row.image_label ?? undefined,
+      likes: (row.seed_likes ?? 0) + likeSet.size,
+      likedByMe: normalizedViewer ? likeSet.has(normalizedViewer) : false,
+      reposts: (row.seed_reposts ?? 0) + repostSet.size,
+      repostedByMe: normalizedViewer ? repostSet.has(normalizedViewer) : false,
+      bookmarked: Boolean(bookmarksRes.data),
+      authoredByMe: normalizedViewer
+        ? authorEmailLower === normalizedViewer
+        : false,
+      visibility: vis,
+      replies,
+      createdAt: formatRelativeTime(row.created_at),
+    },
+  };
 }
 
 export async function createFeedPost(
@@ -1327,8 +1677,11 @@ export async function createFeedPost(
     campusSpot?: string;
     moodTag?: string;
     hashtags?: string[];
+    mediaUrl?: string;
+    mediaType?: PostMediaType;
     imageGradient?: string;
     imageLabel?: string;
+    visibility?: PostVisibility;
     authorSnapshot?: Partial<UserProfile>;
   }
 ): Promise<FeedPost> {
@@ -1337,6 +1690,7 @@ export async function createFeedPost(
   const isAnon = Boolean(input.isAnonymous);
   const kind: PostKind = input.kind ?? "feed";
   const category: FreedomWallCategory = input.category ?? "lifestyle";
+  const visibility: PostVisibility = input.visibility ?? "public";
   const cleanHashtags = extractPostHashtags({
     content: input.content,
     hashtags: input.hashtags,
@@ -1363,6 +1717,8 @@ export async function createFeedPost(
       campusSpot: input.campusSpot,
       moodTag: effectiveMoodTag,
       hashtags: cleanHashtags.length > 0 ? cleanHashtags : undefined,
+      mediaUrl: input.mediaUrl,
+      mediaType: input.mediaUrl ? (input.mediaType ?? "image") : undefined,
       imageGradient: input.imageGradient,
       imageLabel: input.imageLabel,
       likes: 0,
@@ -1370,9 +1726,12 @@ export async function createFeedPost(
       reposts: 0,
       repostedByMe: false,
       bookmarked: false,
+      authoredByMe: true,
+      visibility,
       replies: [],
       createdAt: "Just now",
     };
+    fallbackPostAuthors.set(fallbackPost.id, normalized);
     return addPost(fallbackPost);
   }
 
@@ -1387,8 +1746,11 @@ export async function createFeedPost(
       campus_spot: input.campusSpot ?? null,
       mood_tag: effectiveMoodTag ?? null,
       hashtags: cleanHashtags,
+      media_url: input.mediaUrl ?? null,
+      media_type: input.mediaUrl ? (input.mediaType ?? "image") : null,
       image_gradient: input.imageGradient ?? null,
       image_label: input.imageLabel ?? null,
+      visibility,
       seed_likes: 0,
       seed_reposts: 0,
     })
@@ -1423,8 +1785,12 @@ export async function createFeedPost(
         : cleanHashtags.length > 0
           ? cleanHashtags
           : undefined,
+    mediaUrl: data.media_url ?? undefined,
+    mediaType: data.media_type ?? undefined,
     imageGradient: data.image_gradient ?? undefined,
     imageLabel: data.image_label ?? undefined,
+    authoredByMe: true,
+    visibility: data.visibility ?? visibility,
     likes: 0,
     likedByMe: false,
     reposts: 0,
@@ -1433,6 +1799,225 @@ export async function createFeedPost(
     replies: [],
     createdAt: formatRelativeTime(data.created_at),
   };
+}
+
+export async function updateFeedPost(
+  postId: string,
+  editorEmail: string,
+  input: {
+    content?: string;
+    campusSpot?: string;
+    visibility?: PostVisibility;
+    mediaUrl?: string | null;
+    mediaType?: PostMediaType | null;
+    imageGradient?: string | null;
+    imageLabel?: string | null;
+  }
+): Promise<{ status: "not_found" | "forbidden" | "ok"; post?: FeedPost }> {
+  const normalized = editorEmail.trim().toLowerCase();
+  const supabase = getSupabaseAdmin();
+
+  if (!supabase) {
+    const idx = runtimePosts.findIndex((p) => p.id === postId);
+    if (idx === -1) return { status: "not_found" };
+    const existing = runtimePosts[idx];
+    const owner = fallbackPostAuthors.get(postId);
+    if (owner && owner !== normalized) return { status: "forbidden" };
+
+    const nextContent =
+      input.content !== undefined ? input.content : existing.content;
+    const nextHashtags = extractPostHashtags({
+      content: nextContent,
+      hashtags: undefined,
+      moodTag: undefined,
+    }).slice(0, 5);
+    const updated: FeedPost = {
+      ...existing,
+      content: nextContent,
+      campusSpot:
+        input.campusSpot !== undefined
+          ? input.campusSpot || undefined
+          : existing.campusSpot,
+      visibility: input.visibility ?? existing.visibility ?? "public",
+      moodTag: nextHashtags[0],
+      hashtags: nextHashtags.length > 0 ? nextHashtags : undefined,
+      mediaUrl:
+        input.mediaUrl !== undefined
+          ? input.mediaUrl || undefined
+          : existing.mediaUrl,
+      mediaType:
+        input.mediaUrl === null
+          ? undefined
+          : input.mediaType !== undefined
+            ? input.mediaType || undefined
+            : existing.mediaType,
+      imageGradient:
+        input.imageGradient !== undefined
+          ? input.imageGradient || undefined
+          : existing.imageGradient,
+      imageLabel:
+        input.imageLabel !== undefined
+          ? input.imageLabel || undefined
+          : existing.imageLabel,
+      authoredByMe: true,
+    };
+    runtimePosts[idx] = updated;
+    return { status: "ok", post: updated };
+  }
+
+  const { data: existingRow, error: fetchError } = await supabase
+    .from("posts")
+    .select("*")
+    .eq("id", postId)
+    .maybeSingle<PostRow>();
+
+  if (fetchError) {
+    throw new Error(`Failed to find post: ${fetchError.message}`);
+  }
+  if (!existingRow) {
+    return { status: "not_found" };
+  }
+  if (existingRow.author_email.toLowerCase() !== normalized) {
+    return { status: "forbidden" };
+  }
+
+  const updates: Record<string, unknown> = {};
+  if (input.content !== undefined) {
+    updates.content = input.content;
+    const nextHashtags = extractPostHashtags({
+      content: input.content,
+      hashtags: undefined,
+      moodTag: undefined,
+    }).slice(0, 5);
+    updates.hashtags = nextHashtags;
+    updates.mood_tag = nextHashtags[0] ?? null;
+  }
+  if (input.campusSpot !== undefined) {
+    updates.campus_spot = input.campusSpot || null;
+  }
+  if (input.visibility !== undefined) {
+    updates.visibility = input.visibility;
+  }
+  if (input.mediaUrl !== undefined) {
+    updates.media_url = input.mediaUrl || null;
+    updates.media_type = input.mediaUrl
+      ? (input.mediaType ?? "image")
+      : null;
+  } else if (input.mediaType !== undefined) {
+    updates.media_type = input.mediaType || null;
+  }
+  if (input.imageGradient !== undefined) {
+    updates.image_gradient = input.imageGradient || null;
+  }
+  if (input.imageLabel !== undefined) {
+    updates.image_label = input.imageLabel || null;
+  }
+
+  const { data: updatedRow, error: updateError } = await supabase
+    .from("posts")
+    .update(updates)
+    .eq("id", postId)
+    .eq("author_email", existingRow.author_email)
+    .select("*")
+    .single<PostRow>();
+
+  if (updateError || !updatedRow) {
+    throw new Error(
+      `Failed to update post: ${updateError?.message ?? "No data returned"}`
+    );
+  }
+
+  const [postsWithMeta] = await Promise.all([listFeedPosts(normalized)]);
+  const enriched = postsWithMeta.find((p) => p.id === updatedRow.id);
+  if (enriched) {
+    return { status: "ok", post: enriched };
+  }
+
+  const profile = await ensureProfileExists(normalized);
+  const isAnon = Boolean(updatedRow.is_anonymous);
+  return {
+    status: "ok",
+    post: {
+      id: updatedRow.id,
+      kind: updatedRow.kind,
+      category: updatedRow.category,
+      isAnonymous: isAnon,
+      authorName: isAnon
+        ? "Anonymous Angelite"
+        : `${profile.firstName} ${profile.lastName}`,
+      authorHandle: isAnon
+        ? `@anon-${profile.college.toLowerCase()}`
+        : profile.handle,
+      authorCollege: profile.college,
+      authorAvatar: profile.avatarUrl,
+      content: updatedRow.content,
+      campusSpot: updatedRow.campus_spot ?? undefined,
+      moodTag: updatedRow.mood_tag ?? undefined,
+      hashtags:
+        Array.isArray(updatedRow.hashtags) && updatedRow.hashtags.length > 0
+          ? updatedRow.hashtags
+          : undefined,
+      mediaUrl: updatedRow.media_url ?? undefined,
+      mediaType: updatedRow.media_type ?? undefined,
+      imageGradient: updatedRow.image_gradient ?? undefined,
+      imageLabel: updatedRow.image_label ?? undefined,
+      visibility: updatedRow.visibility ?? "public",
+      authoredByMe: true,
+      likes: updatedRow.seed_likes ?? 0,
+      reposts: updatedRow.seed_reposts ?? 0,
+      replies: [],
+      createdAt: formatRelativeTime(updatedRow.created_at),
+    },
+  };
+}
+
+export async function deleteFeedPost(
+  postId: string,
+  requesterEmail: string
+): Promise<{ status: "not_found" | "forbidden" | "ok" }> {
+  const normalized = requesterEmail.trim().toLowerCase();
+  const supabase = getSupabaseAdmin();
+
+  if (!supabase) {
+    const idx = runtimePosts.findIndex((p) => p.id === postId);
+    if (idx === -1) return { status: "not_found" };
+    const owner = fallbackPostAuthors.get(postId);
+    if (owner && owner !== normalized) return { status: "forbidden" };
+    runtimePosts.splice(idx, 1);
+    fallbackPostAuthors.delete(postId);
+    fallbackLikes.delete(postId);
+    fallbackReposts.delete(postId);
+    fallbackBookmarks.delete(postId);
+    return { status: "ok" };
+  }
+
+  const { data: existingRow, error: fetchError } = await supabase
+    .from("posts")
+    .select("id, author_email")
+    .eq("id", postId)
+    .maybeSingle<{ id: string; author_email: string }>();
+
+  if (fetchError) {
+    throw new Error(`Failed to find post: ${fetchError.message}`);
+  }
+  if (!existingRow) {
+    return { status: "not_found" };
+  }
+  if (existingRow.author_email.toLowerCase() !== normalized) {
+    return { status: "forbidden" };
+  }
+
+  const { error: deleteError } = await supabase
+    .from("posts")
+    .delete()
+    .eq("id", postId)
+    .eq("author_email", existingRow.author_email);
+
+  if (deleteError) {
+    throw new Error(`Failed to delete post: ${deleteError.message}`);
+  }
+
+  return { status: "ok" };
 }
 
 export async function togglePostLike(
@@ -2100,6 +2685,64 @@ export async function uploadStoryPhotoToStorage(
   return data.publicUrl;
 }
 
+const POST_MEDIA_EXT_MAP: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/webp": "webp",
+  "image/gif": "gif",
+  "video/mp4": "mp4",
+  "video/webm": "webm",
+  "video/quicktime": "mov",
+};
+
+export async function createPostMediaSignedUpload(
+  userEmail: string,
+  contentType: string
+): Promise<{
+  signedUrl: string;
+  publicUrl: string;
+  mediaType: PostMediaType;
+} | null> {
+  const supabase = getSupabaseAdmin();
+  if (!supabase) return null;
+
+  const normalizedType = contentType.trim().toLowerCase();
+  const ext = POST_MEDIA_EXT_MAP[normalizedType];
+  if (!ext) {
+    throw new Error("Unsupported post media format.");
+  }
+
+  const mediaType: PostMediaType = normalizedType.startsWith("video/")
+    ? "video"
+    : "image";
+  const safeKey = userEmail
+    .trim()
+    .toLowerCase()
+    .split("@")[0]
+    .replace(/[^a-z0-9_-]/g, "_");
+  const objectPath = `${safeKey || "angelite"}/post-${Date.now()}.${ext}`;
+
+  const { data: signedData, error: signedError } = await supabase.storage
+    .from("post-media")
+    .createSignedUploadUrl(objectPath);
+
+  if (signedError || !signedData?.signedUrl) {
+    throw new Error(
+      `Failed to prepare media upload: ${signedError?.message ?? "No upload URL returned"}`
+    );
+  }
+
+  const { data: publicData } = supabase.storage
+    .from("post-media")
+    .getPublicUrl(objectPath);
+
+  return {
+    signedUrl: signedData.signedUrl,
+    publicUrl: publicData.publicUrl,
+    mediaType,
+  };
+}
+
 export async function getProfileActivity(
   viewerEmail: string
 ): Promise<ProfileActivityPayload> {
@@ -2150,10 +2793,12 @@ export async function getProfileActivity(
       }
     }
     for (const post of myPosts) {
-      if (post.kind === "snap" || post.imageGradient) {
+      if (post.mediaUrl || post.kind === "snap" || post.imageGradient) {
         photos.push({
           id: `post-${post.id}`,
           source: "post",
+          mediaUrl: post.mediaUrl,
+          mediaType: post.mediaType,
           gradient: post.imageGradient ?? "from-[#7B1113] via-rose-800 to-amber-700",
           caption: post.content,
           campusSpot: post.campusSpot,
@@ -2333,10 +2978,12 @@ export async function getProfileActivity(
     }
   });
   myPosts.forEach((post) => {
-    if (post.kind === "snap" || post.imageGradient) {
+    if (post.mediaUrl || post.kind === "snap" || post.imageGradient) {
       photos.push({
         id: `post-${post.id}`,
         source: "post",
+        mediaUrl: post.mediaUrl,
+        mediaType: post.mediaType,
         gradient:
           post.imageGradient ?? "from-[#7B1113] via-rose-800 to-amber-700",
         caption: post.content,

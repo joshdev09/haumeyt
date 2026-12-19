@@ -65,11 +65,55 @@ export function extractPostHashtags(
     match = inlineRegex.exec(post.content);
   }
 
-  if (post.moodTag) {
-    pushTag(post.moodTag);
+  return Array.from(seen.values()).slice(0, 8);
+}
+
+export type HashtagTextSegment =
+  | { type: "text"; value: string }
+  | { type: "hashtag"; value: string; tag: string; isTrendingValid: boolean };
+
+export function tokenizeHashtagText(
+  text: string,
+  includePartial: boolean
+): HashtagTextSegment[] {
+  const regex = includePartial
+    ? /(^|[\s(])(#[a-zA-Z0-9_]{0,30})(?=$|[^#a-zA-Z0-9_])/g
+    : /(^|[\s(])(#[a-zA-Z0-9_]{2,30})(?=$|[^#a-zA-Z0-9_])/g;
+  const segments: HashtagTextSegment[] = [];
+  let lastIndex = 0;
+  let match: RegExpExecArray | null = regex.exec(text);
+
+  while (match !== null) {
+    const prefix = match[1];
+    const token = match[2];
+    const tokenStart = match.index + prefix.length;
+
+    if (tokenStart > lastIndex) {
+      segments.push({
+        type: "text",
+        value: text.slice(lastIndex, tokenStart),
+      });
+    }
+
+    segments.push({
+      type: "hashtag",
+      value: token,
+      tag: token.slice(1),
+      isTrendingValid: token.length >= 3,
+    });
+
+    lastIndex = tokenStart + token.length;
+    match = regex.exec(text);
   }
 
-  return Array.from(seen.values()).slice(0, 8);
+  if (lastIndex < text.length) {
+    segments.push({
+      type: "text",
+      value: text.slice(lastIndex),
+    });
+  }
+
+  return segments;
 }
 
 let sharedAudioContext: AudioContext | null = null;

@@ -563,9 +563,15 @@ export function OnboardingExperience() {
           onClick={() => playAsmrSfx("tap", sfxEnabled)}
           className="inline-flex min-h-[44px] items-center gap-2.5 rounded-2xl pr-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] sm:gap-3"
         >
-          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#7B1113] text-sm font-bold text-white shadow-xs">
-            H
-          </span>
+          <Image
+            src="/logo/holyangel_logo.svg"
+            alt="Holy Angel University"
+            width={44}
+            height={44}
+            priority
+            unoptimized
+            className="h-11 w-11 shrink-0 object-contain"
+          />
           <div>
             <p className="text-base font-bold tracking-tight text-[#0F0F13]">
               HAUmeyt

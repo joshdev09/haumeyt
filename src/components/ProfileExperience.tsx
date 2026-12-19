@@ -28,24 +28,32 @@ import {
   ShieldCheck,
   UserPlus,
   Users,
+  Video,
   X,
 } from "lucide-react";
 import { AvatarGallery } from "@/components/AvatarGallery";
+import { CreatePostModal } from "@/components/CreatePostModal";
+import { PostMediaViewer } from "@/components/PostMediaViewer";
+import {
+  PostOwnerMenu,
+  PostVisibilityBadge,
+} from "@/components/PostOwnerMenu";
 import { SharePostModal } from "@/components/SharePostModal";
 import { HAU_COLLEGES, HAU_COURSES, INTEREST_OPTIONS } from "@/lib/constants";
 import { DEMO_USER_PROFILE } from "@/lib/db";
 import {
   clearStoredSession,
   cn,
-  extractPostHashtags,
   getStoredProfile,
   playAsmrSfx,
   saveStoredProfile,
   subscribeStoredProfile,
+  tokenizeHashtagText,
 } from "@/lib/utils";
 import type {
   FeedPost,
   HauCollege,
+  PostVisibility,
   ProfileActivityPayload,
   ProfileConnectionSummary,
   ProfilePhotoItem,
@@ -71,6 +79,7 @@ export function ProfileExperience() {
   const [liveAnnouncement, setLiveAnnouncement] = useState("");
 
   const [activeTab, setActiveTab] = useState<ProfileTab>("posts");
+  const [editingPost, setEditingPost] = useState<FeedPost | null>(null);
   const [shareModalPost, setShareModalPost] = useState<FeedPost | null>(null);
   const [lightboxPhoto, setLightboxPhoto] = useState<ProfilePhotoItem | null>(
     null
@@ -98,6 +107,114 @@ export function ProfileExperience() {
   const [customInterestInput, setCustomInterestInput] = useState("");
   const [editError, setEditError] = useState<string | null>(null);
   const [savingProfile, setSavingProfile] = useState(false);
+
+  const handleCloseEditPost = useCallback(() => {
+    setEditingPost(null);
+  }, []);
+
+  const handleProfilePostUpdated = useCallback((updatedPost: FeedPost) => {
+    setActivity((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        posts: prev.posts.map((p) =>
+          p.id === updatedPost.id ? updatedPost : p
+        ),
+        reposts: prev.reposts.map((p) =>
+          p.id === updatedPost.id ? updatedPost : p
+        ),
+        photos: prev.photos.map((photo) =>
+          photo.id === `post-${updatedPost.id}`
+            ? {
+                ...photo,
+                mediaUrl: updatedPost.mediaUrl,
+                mediaType: updatedPost.mediaType,
+                gradient: updatedPost.imageGradient ?? photo.gradient,
+                caption: updatedPost.content,
+                campusSpot: updatedPost.campusSpot,
+              }
+            : photo
+        ),
+      };
+    });
+  }, []);
+
+  const handleUpdateVisibility = useCallback(
+    async (post: FeedPost, nextVisibility: PostVisibility) => {
+      const prevVisibility: PostVisibility = post.visibility ?? "public";
+      setActivity((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          posts: prev.posts.map((p) =>
+            p.id === post.id ? { ...p, visibility: nextVisibility } : p
+          ),
+        };
+      });
+      const label =
+        nextVisibility === "only_me"
+          ? "Only me"
+          : nextVisibility === "friends"
+            ? "Friends only"
+            : "Public";
+      setLiveAnnouncement(`Post visibility updated to ${label}.`);
+
+      try {
+        const res = await fetch(`/api/posts/${encodeURIComponent(post.id)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ visibility: nextVisibility }),
+        });
+        if (!res.ok) {
+          throw new Error("Failed to update post visibility.");
+        }
+      } catch {
+        setActivity((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            posts: prev.posts.map((p) =>
+              p.id === post.id ? { ...p, visibility: prevVisibility } : p
+            ),
+          };
+        });
+        setLiveAnnouncement("Could not update post visibility.");
+      }
+    },
+    []
+  );
+
+  const handleDeletePost = useCallback(async (post: FeedPost) => {
+    let snapshot: ProfileActivityPayload | null = null;
+    setActivity((prev) => {
+      if (!prev) return prev;
+      snapshot = prev;
+      return {
+        ...prev,
+        posts: prev.posts.filter((p) => p.id !== post.id),
+        photos: prev.photos.filter((photo) => photo.id !== `post-${post.id}`),
+        stats: {
+          ...prev.stats,
+          postsCount: Math.max(0, prev.stats.postsCount - 1),
+        },
+      };
+    });
+    setLiveAnnouncement("Post deleted.");
+
+    try {
+      const res = await fetch(`/api/posts/${encodeURIComponent(post.id)}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) {
+        throw new Error("Failed to delete post.");
+      }
+    } catch {
+      if (snapshot) {
+        setActivity(snapshot);
+      }
+      setLiveAnnouncement("Could not delete post. Please try again.");
+    }
+  }, []);
 
   const loadActivity = useCallback(async () => {
     try {
@@ -673,7 +790,6 @@ export function ProfileExperience() {
                     </div>
                   ) : (
                     posts.map((post) => {
-                      const tags = extractPostHashtags(post);
                       return (
                         <article key={post.id} className="py-4">
                           <div className="flex items-start gap-3">
@@ -696,25 +812,67 @@ export function ProfileExperience() {
                             )}
 
                             <div className="min-w-0 flex-1">
-                              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                                <p className="text-sm font-semibold text-zinc-950">
-                                  {post.isAnonymous
-                                    ? "Anonymous Angelite"
-                                    : `${profile.firstName} ${profile.lastName}`}
-                                </p>
-                                <p className="text-xs text-zinc-600">
-                                  {post.createdAt}
-                                  {post.campusSpot
-                                    ? ` · ${post.campusSpot}`
-                                    : ""}
-                                </p>
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 pt-0.5">
+                                  <p className="text-sm font-semibold text-zinc-950">
+                                    {post.isAnonymous
+                                      ? "Anonymous Angelite"
+                                      : `${profile.firstName} ${profile.lastName}`}
+                                  </p>
+                                  <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-zinc-600">
+                                    <span>
+                                      {post.createdAt}
+                                      {post.campusSpot
+                                        ? ` · ${post.campusSpot}`
+                                        : ""}
+                                    </span>
+                                    <PostVisibilityBadge
+                                      visibility={post.visibility}
+                                    />
+                                  </p>
+                                </div>
+                                <PostOwnerMenu
+                                  post={post}
+                                  onEdit={(target) => setEditingPost(target)}
+                                  onChangeVisibility={handleUpdateVisibility}
+                                  onDelete={handleDeletePost}
+                                />
                               </div>
 
-                              <p className="mt-1.5 whitespace-pre-wrap text-[15px] leading-relaxed text-zinc-900">
-                                {post.content}
-                              </p>
+                              {post.content.trim() && (
+                                <p className="mt-1.5 whitespace-pre-wrap text-[15px] leading-relaxed text-zinc-900">
+                                  {tokenizeHashtagText(post.content, false).map(
+                                    (seg, segIdx) =>
+                                      seg.type === "hashtag" ? (
+                                        <span
+                                          key={`${post.id}-inline-tag-${segIdx}`}
+                                          className="font-medium text-[#B91C1C]"
+                                        >
+                                          {seg.value}
+                                        </span>
+                                      ) : (
+                                        seg.value
+                                      )
+                                  )}
+                                </p>
+                              )}
 
-                              {post.imageGradient && (
+                              {post.mediaUrl && (
+                                <PostMediaViewer
+                                  mediaUrl={post.mediaUrl}
+                                  mediaType={post.mediaType}
+                                  alt={
+                                    post.content
+                                      ? post.content.slice(0, 120)
+                                      : "Campus post photo"
+                                  }
+                                  className="mt-3"
+                                  videoMaxHeightClass="max-h-[420px]"
+                                  imageMaxHeightClass="max-h-[460px]"
+                                />
+                              )}
+
+                              {post.imageGradient && !post.mediaUrl && (
                                 <div
                                   className={cn(
                                     "relative mt-3 overflow-hidden rounded-2xl bg-gradient-to-br p-4 text-white",
@@ -740,50 +898,40 @@ export function ProfileExperience() {
                                 </div>
                               )}
 
-                              {tags.length > 0 && (
-                                <div className="mt-2 flex flex-wrap gap-2 text-xs font-medium text-zinc-600">
-                                  {tags.map((tag) => (
-                                    <span key={`${post.id}-tag-${tag}`}>
-                                      #{tag}
-                                    </span>
-                                  ))}
-                                </div>
-                              )}
-
-                              <div className="mt-3 flex items-center justify-between">
-                                <div className="flex items-center gap-4 text-xs font-medium text-zinc-600">
-                                  <span className="inline-flex items-center gap-1 tabular-nums">
+                              <div className="mt-3 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                                <div className="flex items-center gap-3.5 text-sm font-medium text-zinc-700 sm:gap-5">
+                                  <span className="inline-flex items-center gap-1.5 tabular-nums">
                                     <Heart
                                       aria-hidden="true"
-                                      className="h-3.5 w-3.5 text-rose-600"
+                                      className="h-5 w-5 text-rose-600"
                                       strokeWidth={1.5}
                                     />
                                     {post.likes}
                                   </span>
-                                  <span className="inline-flex items-center gap-1 tabular-nums">
+                                  <span className="inline-flex items-center gap-1.5 tabular-nums">
                                     <MessageCircle
                                       aria-hidden="true"
-                                      className="h-3.5 w-3.5"
+                                      className="h-5 w-5"
                                       strokeWidth={1.5}
                                     />
                                     {post.replies.length}
                                   </span>
-                                  <span className="inline-flex items-center gap-1 tabular-nums">
+                                  <span className="inline-flex items-center gap-1.5 tabular-nums">
                                     <Repeat2
                                       aria-hidden="true"
-                                      className="h-3.5 w-3.5 text-emerald-700"
+                                      className="h-5 w-5 text-emerald-700"
                                       strokeWidth={1.5}
                                     />
                                     {post.reposts}
                                   </span>
                                 </div>
 
-                                <div className="flex items-center gap-1">
+                                <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
                                   <Link
-                                    href={`/#post-${post.id}`}
-                                    className="inline-flex min-h-[40px] cursor-pointer items-center rounded-full px-3 text-xs font-semibold text-zinc-700 transition hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                                    href={`/post/${encodeURIComponent(post.id)}`}
+                                    className="inline-flex min-h-[40px] shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full px-2.5 text-xs font-semibold text-zinc-700 transition hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] sm:px-3 sm:text-sm"
                                   >
-                                    View in feed
+                                    View thread
                                   </Link>
                                   <button
                                     type="button"
@@ -791,11 +939,11 @@ export function ProfileExperience() {
                                       playAsmrSfx("click");
                                       setShareModalPost(post);
                                     }}
-                                    className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-semibold text-zinc-800 transition hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                                    className="inline-flex min-h-[40px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-xs font-semibold text-zinc-800 transition hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] sm:px-3 sm:text-sm"
                                   >
                                     <Share2
                                       aria-hidden="true"
-                                      className="h-3.5 w-3.5"
+                                      className="h-4.5 w-4.5"
                                       strokeWidth={1.5}
                                     />
                                     <span>Share</span>
@@ -854,7 +1002,23 @@ export function ProfileExperience() {
                               "from-[#7B1113] via-rose-800 to-amber-700"
                           )}
                         >
-                          {photo.mediaUrl && (
+                          {photo.mediaUrl && photo.mediaType === "video" ? (
+                            <>
+                              <video
+                                src={photo.mediaUrl}
+                                muted
+                                playsInline
+                                preload="none"
+                                className="absolute inset-0 h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                              />
+                              <span
+                                aria-hidden="true"
+                                className="absolute top-2 right-2 inline-flex h-7 w-7 items-center justify-center rounded-full bg-black/60 text-white"
+                              >
+                                <Video className="h-3.5 w-3.5" strokeWidth={1.5} />
+                              </span>
+                            </>
+                          ) : photo.mediaUrl ? (
                             <Image
                               src={photo.mediaUrl}
                               alt={photo.caption || "Campus story photo"}
@@ -863,7 +1027,7 @@ export function ProfileExperience() {
                               unoptimized
                               className="object-cover transition duration-300 group-hover:scale-105"
                             />
-                          )}
+                          ) : null}
                           <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent" />
                           <div className="absolute inset-x-0 bottom-0 p-2 text-white sm:p-2.5">
                             {photo.campusSpot && (
@@ -957,39 +1121,59 @@ export function ProfileExperience() {
                             </div>
 
                             <p className="mt-1.5 whitespace-pre-wrap text-[15px] leading-relaxed text-zinc-900">
-                              {post.content}
+                              {tokenizeHashtagText(post.content, false).map(
+                                (seg, segIdx) =>
+                                  seg.type === "hashtag" ? (
+                                    <span
+                                      key={`${post.id}-repost-tag-${segIdx}`}
+                                      className="font-medium text-[#B91C1C]"
+                                    >
+                                      {seg.value}
+                                    </span>
+                                  ) : (
+                                    seg.value
+                                  )
+                              )}
                             </p>
 
-                            <div className="mt-3 flex items-center justify-between">
+                            <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
                               <button
                                 type="button"
                                 aria-pressed={true}
                                 onClick={() => handleToggleRepost(post.id)}
-                                className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-900 transition hover:bg-emerald-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                                className="inline-flex min-h-[40px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-900 transition hover:bg-emerald-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
                               >
                                 <Repeat2
                                   aria-hidden="true"
-                                  className="h-3.5 w-3.5"
+                                  className="h-4.5 w-4.5"
                                   strokeWidth={1.5}
                                 />
                                 <span>Reposted ({post.reposts})</span>
                               </button>
 
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  playAsmrSfx("click");
-                                  setShareModalPost(post);
-                                }}
-                                className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold text-zinc-800 transition hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
-                              >
-                                <Share2
-                                  aria-hidden="true"
-                                  className="h-3.5 w-3.5"
-                                  strokeWidth={1.5}
-                                />
-                                <span>Share</span>
-                              </button>
+                              <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
+                                <Link
+                                  href={`/post/${encodeURIComponent(post.id)}`}
+                                  className="inline-flex min-h-[40px] shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full px-2.5 text-xs font-semibold text-zinc-700 transition hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] sm:px-3"
+                                >
+                                  View thread
+                                </Link>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    playAsmrSfx("click");
+                                    setShareModalPost(post);
+                                  }}
+                                  className="inline-flex min-h-[40px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-xs font-semibold text-zinc-800 transition hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] sm:px-3"
+                                >
+                                  <Share2
+                                    aria-hidden="true"
+                                    className="h-4.5 w-4.5"
+                                    strokeWidth={1.5}
+                                  />
+                                  <span>Share</span>
+                                </button>
+                              </div>
                             </div>
                           </div>
                         </div>
@@ -1067,15 +1251,15 @@ export function ProfileExperience() {
                                 <span className="inline-flex items-center gap-1 font-medium tabular-nums text-zinc-700">
                                   <Heart
                                     aria-hidden="true"
-                                    className="h-3.5 w-3.5 text-rose-600"
+                                    className="h-4 w-4 text-rose-600"
                                     strokeWidth={1.5}
                                   />
                                   {reply.likes}
                                 </span>
                               </div>
                               <Link
-                                href={`/#post-${reply.postId}`}
-                                className="inline-flex min-h-[40px] cursor-pointer items-center rounded-full px-3 text-xs font-semibold text-[#7B1113] transition hover:bg-[#7B1113]/8 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                                href={`/post/${encodeURIComponent(reply.postId)}?reply=${encodeURIComponent(reply.id)}`}
+                                className="inline-flex min-h-[40px] shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full px-3 text-xs font-semibold text-[#7B1113] transition hover:bg-[#7B1113]/8 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
                               >
                                 View thread
                               </Link>
@@ -1539,7 +1723,14 @@ export function ProfileExperience() {
                     "from-[#7B1113] via-rose-800 to-amber-700"
                 )}
               >
-                {lightboxPhoto.mediaUrl && (
+                {lightboxPhoto.mediaUrl && lightboxPhoto.mediaType === "video" ? (
+                  <video
+                    src={lightboxPhoto.mediaUrl}
+                    controls
+                    playsInline
+                    className="h-full w-full bg-black object-contain"
+                  />
+                ) : lightboxPhoto.mediaUrl ? (
                   <Image
                     src={lightboxPhoto.mediaUrl}
                     alt={lightboxPhoto.caption || "Campus photo preview"}
@@ -1548,7 +1739,7 @@ export function ProfileExperience() {
                     unoptimized
                     className="object-cover"
                   />
-                )}
+                ) : null}
                 <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/35" />
                 <button
                   type="button"
@@ -1579,6 +1770,19 @@ export function ProfileExperience() {
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* Edit Post Modal */}
+      <CreatePostModal
+        key={editingPost ? `edit-${editingPost.id}` : "profile-edit"}
+        open={Boolean(editingPost)}
+        editingPost={editingPost}
+        onClose={handleCloseEditPost}
+        currentUser={profile}
+        onPostCreated={() => {}}
+        onPostUpdated={handleProfilePostUpdated}
+        onDraftChange={() => {}}
+        onAnnounce={setLiveAnnouncement}
+      />
 
       {/* Share Post Modal */}
       <SharePostModal

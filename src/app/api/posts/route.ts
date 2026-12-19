@@ -4,8 +4,15 @@ import {
   isSupabaseConfigured,
   listFeedPosts,
 } from "@/lib/db";
+import { rankRandomizedFeedPosts } from "@/lib/feedAlgorithm";
 import { getAuthenticatedEmailFromRequest } from "@/lib/utils";
-import type { FreedomWallCategory, HauCollege, PostKind } from "@/types";
+import type {
+  FreedomWallCategory,
+  HauCollege,
+  PostKind,
+  PostMediaType,
+  PostVisibility,
+} from "@/types";
 
 interface CreatePostBody {
   kind?: PostKind;
@@ -19,8 +26,11 @@ interface CreatePostBody {
   campusSpot?: string;
   moodTag?: string;
   hashtags?: string[];
+  mediaUrl?: string;
+  mediaType?: PostMediaType;
   imageGradient?: string;
   imageLabel?: string;
+  visibility?: PostVisibility;
 }
 
 export async function GET(request: Request) {
@@ -28,11 +38,19 @@ export async function GET(request: Request) {
   try {
     const viewerEmail = await getAuthenticatedEmailFromRequest(request);
     const posts = await listFeedPosts(viewerEmail);
-    return NextResponse.json({
-      ok: true,
-      posts,
-      source: isSupabaseConfigured() ? "supabase" : "memory",
-    });
+    const randomizedPosts = rankRandomizedFeedPosts(posts);
+    return NextResponse.json(
+      {
+        ok: true,
+        posts: randomizedPosts,
+        source: isSupabaseConfigured() ? "supabase" : "memory",
+      },
+      {
+        headers: {
+          "Cache-Control": "no-store, max-age=0",
+        },
+      }
+    );
   } catch (err) {
     return NextResponse.json(
       {
@@ -56,10 +74,20 @@ export async function POST(request: Request) {
   try {
     const body = (await request.json()) as CreatePostBody;
     const content = (body.content ?? "").trim();
+    const mediaUrl =
+      typeof body.mediaUrl === "string" && body.mediaUrl.trim()
+        ? body.mediaUrl.trim()
+        : undefined;
+    const mediaType: PostMediaType | undefined =
+      mediaUrl && (body.mediaType === "video" || body.mediaType === "image")
+        ? body.mediaType
+        : mediaUrl
+          ? "image"
+          : undefined;
 
-    if (!content) {
+    if (!content && !mediaUrl) {
       return NextResponse.json(
-        { ok: false, error: "Post content cannot be empty." },
+        { ok: false, error: "Add text, a photo, or a video before posting." },
         { status: 400 }
       );
     }
@@ -69,16 +97,28 @@ export async function POST(request: Request) {
     const lastName =
       nameParts.length > 1 ? nameParts.slice(1).join(" ") : undefined;
 
+    const visibility: PostVisibility =
+      body.visibility === "friends" || body.visibility === "only_me"
+        ? body.visibility
+        : "public";
+    const campusSpot =
+      typeof body.campusSpot === "string" && body.campusSpot.trim()
+        ? body.campusSpot.trim()
+        : undefined;
+
     const created = await createFeedPost(email, {
       kind: body.kind,
       category: body.category,
       isAnonymous: body.isAnonymous,
       content,
-      campusSpot: body.campusSpot,
+      campusSpot,
       moodTag: body.moodTag,
       hashtags: Array.isArray(body.hashtags) ? body.hashtags : undefined,
+      mediaUrl,
+      mediaType,
       imageGradient: body.imageGradient,
       imageLabel: body.imageLabel,
+      visibility,
       authorSnapshot: {
         firstName,
         lastName,

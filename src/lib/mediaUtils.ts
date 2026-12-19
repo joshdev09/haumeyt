@@ -1,0 +1,282 @@
+import type { PostMediaType } from "@/types";
+
+const ALLOWED_IMAGES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+]);
+
+const ALLOWED_VIDEOS = new Set([
+  "video/mp4",
+  "video/webm",
+  "video/quicktime",
+]);
+
+const EXT_TO_MIME: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  gif: "image/gif",
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  webm: "video/webm",
+  mov: "video/quicktime",
+};
+
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_VIDEO_BYTES = 40 * 1024 * 1024;
+const SKIP_COMPRESSION_THRESHOLD_BYTES = 280 * 1024;
+
+export interface ResolvedMediaInfo {
+  mimeType: string;
+  mediaType: PostMediaType;
+}
+
+export function resolveMediaFileInfo(file: File): ResolvedMediaInfo | null {
+  const baseMime = file.type.split(";")[0]?.trim().toLowerCase() ?? "";
+  let mimeType =
+    baseMime === "image/jpg"
+      ? "image/jpeg"
+      : baseMime === "video/x-m4v"
+        ? "video/mp4"
+        : baseMime;
+
+  if (!ALLOWED_IMAGES.has(mimeType) && !ALLOWED_VIDEOS.has(mimeType)) {
+    const ext = file.name.split(".").pop()?.trim().toLowerCase() ?? "";
+    const inferred = EXT_TO_MIME[ext];
+    if (!inferred) {
+      return null;
+    }
+    mimeType = inferred;
+  }
+
+  return {
+    mimeType,
+    mediaType: ALLOWED_VIDEOS.has(mimeType) ? "video" : "image",
+  };
+}
+
+export type MediaValidationResult =
+  | { ok: true; mediaType: PostMediaType; mimeType: string }
+  | { ok: false; error: string };
+
+export function validateMediaFile(file: File): MediaValidationResult {
+  const info = resolveMediaFileInfo(file);
+  if (!info) {
+    return {
+      ok: false,
+      error:
+        "Please choose a PNG, JPG, WebP, GIF photo or MP4, WebM, MOV video.",
+    };
+  }
+
+  if (info.mediaType === "image" && file.size > MAX_IMAGE_BYTES) {
+    return {
+      ok: false,
+      error: "Photos must be 10 MB or smaller.",
+    };
+  }
+
+  if (info.mediaType === "video" && file.size > MAX_VIDEO_BYTES) {
+    return {
+      ok: false,
+      error: "Videos must be 40 MB or smaller.",
+    };
+  }
+
+  return { ok: true, mediaType: info.mediaType, mimeType: info.mimeType };
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${Math.round(kb)} KB`;
+  return `${(kb / 1024).toFixed(1)} MB`;
+}
+
+function loadHtmlImage(file: File): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new window.Image();
+    img.decoding = "async";
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      resolve(img);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error("Could not decode image."));
+    };
+    img.src = objectUrl;
+  });
+}
+
+function canvasToBlob(
+  canvas: HTMLCanvasElement,
+  mimeType: string,
+  quality: number
+): Promise<Blob | null> {
+  return new Promise((resolve) => {
+    canvas.toBlob((blob) => resolve(blob), mimeType, quality);
+  });
+}
+
+export async function compressImageForUpload(
+  file: File,
+  maxDimension = 1600,
+  quality = 0.82
+): Promise<File> {
+  const info = resolveMediaFileInfo(file);
+  if (!info || info.mediaType !== "image") {
+    return file;
+  }
+  if (info.mimeType === "image/gif") {
+    return file;
+  }
+  if (file.size < SKIP_COMPRESSION_THRESHOLD_BYTES) {
+    return file;
+  }
+  if (typeof document === "undefined") {
+    return file;
+  }
+
+  let bitmap: ImageBitmap | null = null;
+  let fallbackImg: HTMLImageElement | null = null;
+
+  try {
+    let sourceWidth = 0;
+    let sourceHeight = 0;
+
+    if (typeof createImageBitmap === "function") {
+      try {
+        bitmap = await createImageBitmap(file);
+        sourceWidth = bitmap.width;
+        sourceHeight = bitmap.height;
+      } catch {
+        bitmap = null;
+      }
+    }
+
+    if (!bitmap) {
+      fallbackImg = await loadHtmlImage(file);
+      sourceWidth = fallbackImg.naturalWidth;
+      sourceHeight = fallbackImg.naturalHeight;
+    }
+
+    if (sourceWidth <= 0 || sourceHeight <= 0) {
+      return file;
+    }
+
+    const longestSide = Math.max(sourceWidth, sourceHeight);
+    const scale = longestSide > maxDimension ? maxDimension / longestSide : 1;
+    const targetWidth = Math.max(1, Math.round(sourceWidth * scale));
+    const targetHeight = Math.max(1, Math.round(sourceHeight * scale));
+
+    const canvas = document.createElement("canvas");
+    canvas.width = targetWidth;
+    canvas.height = targetHeight;
+
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      return file;
+    }
+
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    if (bitmap) {
+      ctx.drawImage(bitmap, 0, 0, targetWidth, targetHeight);
+    } else if (fallbackImg) {
+      ctx.drawImage(fallbackImg, 0, 0, targetWidth, targetHeight);
+    }
+
+    let blob = await canvasToBlob(canvas, "image/webp", quality);
+    let outMime = "image/webp";
+    let outExt = "webp";
+
+    if (!blob || blob.type !== "image/webp") {
+      blob = await canvasToBlob(canvas, "image/jpeg", quality);
+      outMime = "image/jpeg";
+      outExt = "jpg";
+    }
+
+    if (!blob || blob.size >= file.size) {
+      return file;
+    }
+
+    const baseName = file.name.replace(/\.[^.]+$/, "") || "photo";
+    return new File([blob], `${baseName}.${outExt}`, {
+      type: outMime,
+      lastModified: Date.now(),
+    });
+  } catch {
+    return file;
+  } finally {
+    bitmap?.close();
+  }
+}
+
+export function uploadFileToSignedUrl(
+  signedUrl: string,
+  file: File,
+  onProgress: (percent: number) => void,
+  signal?: AbortSignal
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Upload cancelled.", "AbortError"));
+      return;
+    }
+
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", signedUrl, true);
+    xhr.setRequestHeader("x-upsert", "false");
+
+    const onAbort = () => {
+      xhr.abort();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    const cleanup = () => {
+      signal?.removeEventListener("abort", onAbort);
+    };
+
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && event.total > 0) {
+        const pct = Math.min(100, Math.round((event.loaded / event.total) * 100));
+        onProgress(pct);
+      }
+    };
+
+    xhr.onload = () => {
+      cleanup();
+      if (xhr.status >= 200 && xhr.status < 300) {
+        onProgress(100);
+        resolve();
+      } else {
+        reject(
+          new Error(
+            "Could not upload media to storage. Please check your connection and retry."
+          )
+        );
+      }
+    };
+
+    xhr.onerror = () => {
+      cleanup();
+      reject(new Error("Network error while uploading media. Please retry."));
+    };
+
+    xhr.onabort = () => {
+      cleanup();
+      reject(new DOMException("Upload cancelled.", "AbortError"));
+    };
+
+    const formData = new FormData();
+    formData.append("cacheControl", "3600");
+    formData.append("", file);
+    xhr.send(formData);
+  });
+}

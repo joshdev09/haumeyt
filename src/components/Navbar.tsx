@@ -71,9 +71,15 @@ export function Navbar() {
             onClick={() => playAsmrSfx("click")}
             className="flex items-center gap-3 px-2"
           >
-            <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#7B1113] text-sm font-bold tracking-tight text-white shadow-sm">
-              H
-            </span>
+            <Image
+              src="/logo/holyangel_logo.svg"
+              alt="Holy Angel University"
+              width={44}
+              height={44}
+              priority
+              unoptimized
+              className="h-11 w-11 shrink-0 object-contain"
+            />
             <div>
               <span className="block text-base font-bold tracking-tight text-zinc-950">
                 HAUmeyt
@@ -201,7 +207,7 @@ export function Navbar() {
       <div className="pointer-events-none fixed inset-x-0 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-30 flex justify-center px-3 md:hidden">
         <nav
           aria-label="Mobile navigation"
-          className="pointer-events-auto relative h-[78px] w-full max-w-[440px] drop-shadow-[0_10px_22px_rgba(15,15,19,0.18)]"
+          className="pointer-events-auto relative h-[78px] w-full max-w-[440px]"
         >
           <MobileNavBarCanvas
             activeIndex={mobileActiveIndex}

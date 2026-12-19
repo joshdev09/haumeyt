@@ -1281,7 +1281,7 @@ export function MessagesExperience() {
 
                               <div className="mt-2.5 border-t border-zinc-100 pt-2">
                                 <Link
-                                  href={`/#post-${att.sharedPost.postId}`}
+                                  href={`/post/${encodeURIComponent(att.sharedPost.postId)}`}
                                   onClick={() => playAsmrSfx("click")}
                                   className="inline-flex min-h-[36px] cursor-pointer items-center text-xs font-semibold text-[#7B1113] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
                                 >

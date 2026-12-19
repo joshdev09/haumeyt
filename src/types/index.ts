@@ -20,6 +20,10 @@ export interface StoryItem {
 
 export type PostKind = "feed" | "freedom-wall" | "snap";
 
+export type PostMediaType = "image" | "video";
+
+export type PostVisibility = "public" | "friends" | "only_me";
+
 export type FreedomWallCategory = "confession" | "rant" | "insight" | "lifestyle";
 
 export interface PostReply {
@@ -45,6 +49,8 @@ export interface FeedPost {
   authorCollege: HauCollege;
   authorAvatar: string;
   content: string;
+  mediaUrl?: string;
+  mediaType?: PostMediaType;
   imageGradient?: string;
   imageLabel?: string;
   campusSpot?: string;
@@ -55,6 +61,8 @@ export interface FeedPost {
   reposts: number;
   repostedByMe?: boolean;
   bookmarked?: boolean;
+  authoredByMe?: boolean;
+  visibility?: PostVisibility;
   replies: PostReply[];
   createdAt: string;
 }
@@ -194,6 +202,7 @@ export interface ProfilePhotoItem {
   id: string;
   source: "story" | "post";
   mediaUrl?: string;
+  mediaType?: PostMediaType;
   gradient?: string;
   caption: string;
   campusSpot?: string;

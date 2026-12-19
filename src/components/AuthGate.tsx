@@ -32,6 +32,29 @@ function hasMatchingSetupProfile(email: string): boolean {
   return profile.email.trim().toLowerCase() === email.trim().toLowerCase();
 }
 
+function SessionSplashOverlay({ message }: { message: string }) {
+  return (
+    <div className="fixed inset-0 z-[100] flex min-h-dvh flex-col items-center justify-center bg-[#F7F6F3] editorial-grid-bg px-4 text-[#0F0F13]">
+      <div
+        role="status"
+        aria-live="polite"
+        className="flex flex-col items-center gap-4"
+      >
+        <Image
+          src="/logo/holyangel_logo.svg"
+          alt="Holy Angel University"
+          width={144}
+          height={144}
+          priority
+          unoptimized
+          className="h-32 w-32 object-contain sm:h-36 sm:w-36"
+        />
+        <p className="text-sm font-medium text-zinc-600">{message}</p>
+      </div>
+    </div>
+  );
+}
+
 export function AuthGate({ children }: AuthGateProps) {
   const pathname = usePathname();
   const router = useRouter();
@@ -115,75 +138,58 @@ export function AuthGate({ children }: AuthGateProps) {
   }
 
   if (isLoginRoute) {
-    if (gateState === "login-ready") {
-      return <div className="flex-1">{children}</div>;
-    }
-
+    const isLoginReady = gateState === "login-ready";
     return (
-      <div className="flex min-h-dvh flex-1 flex-col items-center justify-center bg-[#F7F6F3] editorial-grid-bg px-4 text-[#0F0F13]">
+      <>
+        {!isLoginReady && (
+          <SessionSplashOverlay message="Checking your HAUmeyt session..." />
+        )}
         <div
-          role="status"
-          aria-live="polite"
-          className="flex flex-col items-center gap-4"
+          aria-hidden={!isLoginReady}
+          inert={!isLoginReady}
+          className={
+            isLoginReady
+              ? "flex-1"
+              : "pointer-events-none invisible flex-1 select-none"
+          }
         >
-          <Image
-            src="/logo/holyangel_logo.svg"
-            alt="Holy Angel University"
-            width={144}
-            height={144}
-            priority
-            unoptimized
-            className="h-32 w-32 object-contain sm:h-36 sm:w-36"
-          />
-          <p className="text-sm font-medium text-zinc-600">
-            Checking your HAUmeyt session...
-          </p>
+          {children}
         </div>
-      </div>
+      </>
     );
   }
 
-  if (gateState !== "app-ready") {
-    return (
-      <div className="flex min-h-dvh flex-1 flex-col items-center justify-center bg-[#F7F6F3] editorial-grid-bg px-4 text-[#0F0F13]">
-        <div
-          role="status"
-          aria-live="polite"
-          className="flex flex-col items-center gap-4"
-        >
-          <Image
-            src="/logo/holyangel_logo.svg"
-            alt="Holy Angel University"
-            width={144}
-            height={144}
-            priority
-            unoptimized
-            className="h-32 w-32 object-contain sm:h-36 sm:w-36"
-          />
-          <p className="text-sm font-medium text-zinc-600">
-            Verifying HAU student session...
-          </p>
-        </div>
-      </div>
-    );
-  }
+  const isAppReady = gateState === "app-ready";
 
   return (
     <>
-      <a
-        href="#main-content"
-        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-xl focus:bg-[#0F0F13] focus:px-4 focus:py-2.5 focus:text-sm focus:font-semibold focus:text-white focus:shadow-lg"
+      {!isAppReady && (
+        <SessionSplashOverlay message="Verifying HAU student session..." />
+      )}
+      <div
+        aria-hidden={!isAppReady}
+        inert={!isAppReady}
+        className={
+          isAppReady
+            ? "contents"
+            : "pointer-events-none invisible flex flex-1 flex-col select-none"
+        }
       >
-        Skip to main content
-      </a>
-      <Navbar />
-      <main
-        id="main-content"
-        tabIndex={-1}
-        className="flex-1 pb-28 focus:outline-none md:pb-0 md:pl-64"
-      >
-        {children}
-      </main>
+        <a
+          href="#main-content"
+          className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-xl focus:bg-[#0F0F13] focus:px-4 focus:py-2.5 focus:text-sm focus:font-semibold focus:text-white focus:shadow-lg"
+        >
+          Skip to main content
+        </a>
+        {isAppReady && <Navbar />}
+        <main
+          id="main-content"
+          tabIndex={-1}
+          className="flex-1 pb-28 focus:outline-none md:pb-0 md:pl-64"
+        >
+          {children}
+        </main>
+      </div>
     </>
   );
 }
