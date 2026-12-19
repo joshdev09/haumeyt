@@ -4,6 +4,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import Image from "next/image";
 import { usePathname, useRouter } from "next/navigation";
 import { Navbar } from "@/components/Navbar";
+import { initPwaInstallCapture } from "@/lib/pwaInstall";
 import {
   clearStoredSession,
   getStoredProfile,
@@ -34,7 +35,7 @@ function hasMatchingSetupProfile(email: string): boolean {
 
 function SessionSplashOverlay({ message }: { message: string }) {
   return (
-    <div className="fixed inset-0 z-[100] flex min-h-dvh flex-col items-center justify-center bg-[#F7F6F3] editorial-grid-bg px-4 text-[#0F0F13]">
+    <div className="fixed inset-0 z-[100] flex min-h-dvh flex-col items-center justify-center bg-white px-4 text-[#0F0F13]">
       <div
         role="status"
         aria-live="polite"
@@ -64,6 +65,10 @@ export function AuthGate({ children }: AuthGateProps) {
     pathname === "/login" || pathname?.startsWith("/login/");
   const isOnboardingRoute =
     pathname === "/onboarding" || pathname?.startsWith("/onboarding/");
+
+  useEffect(() => {
+    initPwaInstallCapture();
+  }, []);
 
   useEffect(() => {
     if (isOnboardingRoute) return;

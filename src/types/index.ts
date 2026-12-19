@@ -16,6 +16,7 @@ export interface StoryItem {
   postedAt: string;
   seen: boolean;
   reactionCount?: number;
+  visibility?: PostVisibility;
 }
 
 export type PostKind = "feed" | "freedom-wall" | "snap";
@@ -200,6 +201,7 @@ export interface ProfileReplyItem {
 
 export interface ProfilePhotoItem {
   id: string;
+  targetId: string;
   source: "story" | "post";
   mediaUrl?: string;
   mediaType?: PostMediaType;
@@ -207,6 +209,7 @@ export interface ProfilePhotoItem {
   caption: string;
   campusSpot?: string;
   createdAt: string;
+  visibility?: PostVisibility;
 }
 
 export interface ProfileConnectionSummary {

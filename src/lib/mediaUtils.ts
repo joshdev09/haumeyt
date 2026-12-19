@@ -280,3 +280,62 @@ export function uploadFileToSignedUrl(
     xhr.send(formData);
   });
 }
+
+export type MediaOrientation = "portrait" | "square" | "landscape";
+
+export interface MediaOrientationLayout {
+  orientation: MediaOrientation;
+  ratio: number;
+  clampedRatio: number;
+  maxWidthPx: number | null;
+  isExtremeTall: boolean;
+}
+
+export function computeMediaOrientationLayout(
+  naturalWidth: number,
+  naturalHeight: number,
+  maxHeightPx = 520
+): MediaOrientationLayout | null {
+  if (
+    !Number.isFinite(naturalWidth) ||
+    !Number.isFinite(naturalHeight) ||
+    naturalWidth <= 0 ||
+    naturalHeight <= 0
+  ) {
+    return null;
+  }
+
+  const ratio = naturalWidth / naturalHeight;
+  const safeMaxHeight =
+    Number.isFinite(maxHeightPx) && maxHeightPx > 0 ? maxHeightPx : 520;
+
+  if (ratio < 0.92) {
+    const isExtremeTall = ratio < 0.56;
+    const clampedRatio = isExtremeTall ? 0.56 : ratio;
+    return {
+      orientation: "portrait",
+      ratio,
+      clampedRatio,
+      maxWidthPx: Math.round(safeMaxHeight * clampedRatio),
+      isExtremeTall,
+    };
+  }
+
+  if (ratio <= 1.08) {
+    return {
+      orientation: "square",
+      ratio,
+      clampedRatio: ratio,
+      maxWidthPx: Math.round(safeMaxHeight * ratio),
+      isExtremeTall: false,
+    };
+  }
+
+  return {
+    orientation: "landscape",
+    ratio,
+    clampedRatio: ratio,
+    maxWidthPx: null,
+    isExtremeTall: false,
+  };
+}

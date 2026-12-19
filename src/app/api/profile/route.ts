@@ -118,6 +118,7 @@ export async function PUT(request: Request) {
       topTracks: Array.isArray(body.topTracks)
         ? body.topTracks
         : existing?.topTracks ?? [],
+      musicCard: existing?.musicCard,
       verifiedHau: true,
       rfidTagId: body.rfidTagId ?? existing?.rfidTagId ?? "HAU-2026-0418",
       createdAt: existing?.createdAt ?? new Date().toISOString(),

@@ -1,6 +1,6 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { usePathname, useRouter } from "next/navigation";
@@ -50,6 +50,49 @@ export function Navbar() {
 
   const isAuthFlow =
     pathname?.startsWith("/login") || pathname?.startsWith("/onboarding");
+
+  const [hiddenForPath, setHiddenForPath] = useState<string | null>(null);
+  const lastScrollYRef = useRef(0);
+  const mobileHeaderVisible = hiddenForPath !== pathname;
+
+  useEffect(() => {
+    if (isAuthFlow) return;
+
+    lastScrollYRef.current = Math.max(0, window.scrollY);
+    let rafId: number | null = null;
+
+    const handleScroll = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        const currentY = Math.max(0, window.scrollY);
+        const delta = currentY - lastScrollYRef.current;
+
+        if (currentY <= 24) {
+          setHiddenForPath(null);
+          lastScrollYRef.current = currentY;
+          return;
+        }
+
+        if (Math.abs(delta) >= 6) {
+          if (delta > 0 && currentY > 64) {
+            setHiddenForPath(pathname ?? "/");
+          } else if (delta < 0) {
+            setHiddenForPath(null);
+          }
+          lastScrollYRef.current = currentY;
+        }
+      });
+    };
+
+    window.addEventListener("scroll", handleScroll, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", handleScroll);
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
+  }, [isAuthFlow, pathname]);
 
   if (isAuthFlow) {
     return null;
@@ -193,7 +236,18 @@ export function Navbar() {
       </aside>
 
       {/* Mobile Top Header */}
-      <header className="sticky top-0 z-30 flex h-14 items-center border-b border-zinc-200/75 bg-white/78 px-4 backdrop-blur-md md:hidden">
+      <header
+        onFocus={() => setHiddenForPath(null)}
+        className={cn(
+          "sticky top-0 z-30 flex h-14 items-center border-b border-zinc-200/75 bg-white/85 px-4 backdrop-blur-md will-change-transform md:hidden",
+          prefersReducedMotion
+            ? "transition-none"
+            : "transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]",
+          mobileHeaderVisible
+            ? "translate-y-0 opacity-100"
+            : "pointer-events-none -translate-y-full opacity-0"
+        )}
+      >
         <Link
           href="/"
           onClick={() => playAsmrSfx("click")}

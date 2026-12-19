@@ -18,6 +18,7 @@ import {
   EyeOff,
   Heart,
   IdCard,
+  Lock,
   LogOut,
   MapPin,
   MessageCircle,
@@ -35,10 +36,12 @@ import { AvatarGallery } from "@/components/AvatarGallery";
 import { CreatePostModal } from "@/components/CreatePostModal";
 import { PostMediaViewer } from "@/components/PostMediaViewer";
 import {
+  PhotoOwnerMenu,
   PostOwnerMenu,
   PostVisibilityBadge,
 } from "@/components/PostOwnerMenu";
 import { SharePostModal } from "@/components/SharePostModal";
+import { buildDarkGlassGlow, useAvatarAccent } from "@/lib/avatarColor";
 import { HAU_COLLEGES, HAU_COURSES, INTEREST_OPTIONS } from "@/lib/constants";
 import { DEMO_USER_PROFILE } from "@/lib/db";
 import {
@@ -149,8 +152,18 @@ export function ProfileExperience() {
           posts: prev.posts.map((p) =>
             p.id === post.id ? { ...p, visibility: nextVisibility } : p
           ),
+          photos: prev.photos.map((photo) =>
+            photo.id === `post-${post.id}`
+              ? { ...photo, visibility: nextVisibility }
+              : photo
+          ),
         };
       });
+      setLightboxPhoto((prev) =>
+        prev && prev.id === `post-${post.id}`
+          ? { ...prev, visibility: nextVisibility }
+          : prev
+      );
       const label =
         nextVisibility === "only_me"
           ? "Only me"
@@ -176,8 +189,18 @@ export function ProfileExperience() {
             posts: prev.posts.map((p) =>
               p.id === post.id ? { ...p, visibility: prevVisibility } : p
             ),
+            photos: prev.photos.map((photo) =>
+              photo.id === `post-${post.id}`
+                ? { ...photo, visibility: prevVisibility }
+                : photo
+            ),
           };
         });
+        setLightboxPhoto((prev) =>
+          prev && prev.id === `post-${post.id}`
+            ? { ...prev, visibility: prevVisibility }
+            : prev
+        );
         setLiveAnnouncement("Could not update post visibility.");
       }
     },
@@ -199,6 +222,9 @@ export function ProfileExperience() {
         },
       };
     });
+    setLightboxPhoto((prev) =>
+      prev && prev.id === `post-${post.id}` ? null : prev
+    );
     setLiveAnnouncement("Post deleted.");
 
     try {
@@ -213,6 +239,129 @@ export function ProfileExperience() {
         setActivity(snapshot);
       }
       setLiveAnnouncement("Could not delete post. Please try again.");
+    }
+  }, []);
+
+  const handlePhotoVisibilityChange = useCallback(
+    async (photo: ProfilePhotoItem, nextVisibility: PostVisibility) => {
+      const prevVisibility: PostVisibility = photo.visibility ?? "public";
+      const isPost = photo.source === "post";
+
+      setActivity((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          photos: prev.photos.map((item) =>
+            item.id === photo.id
+              ? { ...item, visibility: nextVisibility }
+              : item
+          ),
+          posts: isPost
+            ? prev.posts.map((p) =>
+                p.id === photo.targetId
+                  ? { ...p, visibility: nextVisibility }
+                  : p
+              )
+            : prev.posts,
+        };
+      });
+      setLightboxPhoto((prev) =>
+        prev && prev.id === photo.id
+          ? { ...prev, visibility: nextVisibility }
+          : prev
+      );
+
+      const label =
+        nextVisibility === "only_me"
+          ? "Only me"
+          : nextVisibility === "friends"
+            ? "Friends only"
+            : "Public";
+      setLiveAnnouncement(
+        `${isPost ? "Post" : "Story"} privacy updated to ${label}.`
+      );
+
+      try {
+        const endpoint = isPost
+          ? `/api/posts/${encodeURIComponent(photo.targetId)}`
+          : `/api/stories/${encodeURIComponent(photo.targetId)}`;
+        const res = await fetch(endpoint, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ visibility: nextVisibility }),
+        });
+        if (!res.ok) {
+          throw new Error("Failed to update privacy.");
+        }
+      } catch {
+        setActivity((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            photos: prev.photos.map((item) =>
+              item.id === photo.id
+                ? { ...item, visibility: prevVisibility }
+                : item
+            ),
+            posts: isPost
+              ? prev.posts.map((p) =>
+                  p.id === photo.targetId
+                    ? { ...p, visibility: prevVisibility }
+                    : p
+                )
+              : prev.posts,
+          };
+        });
+        setLightboxPhoto((prev) =>
+          prev && prev.id === photo.id
+            ? { ...prev, visibility: prevVisibility }
+            : prev
+        );
+        setLiveAnnouncement("Could not update privacy. Please try again.");
+      }
+    },
+    []
+  );
+
+  const handleDeletePhoto = useCallback(async (photo: ProfilePhotoItem) => {
+    const isPost = photo.source === "post";
+    let snapshot: ProfileActivityPayload | null = null;
+
+    setActivity((prev) => {
+      if (!prev) return prev;
+      snapshot = prev;
+      return {
+        ...prev,
+        photos: prev.photos.filter((item) => item.id !== photo.id),
+        posts: isPost
+          ? prev.posts.filter((p) => p.id !== photo.targetId)
+          : prev.posts,
+        stats: isPost
+          ? {
+              ...prev.stats,
+              postsCount: Math.max(0, prev.stats.postsCount - 1),
+            }
+          : prev.stats,
+      };
+    });
+    setLightboxPhoto((prev) => (prev && prev.id === photo.id ? null : prev));
+    setLiveAnnouncement(`${isPost ? "Post" : "Story"} deleted.`);
+
+    try {
+      const endpoint = isPost
+        ? `/api/posts/${encodeURIComponent(photo.targetId)}`
+        : `/api/stories/${encodeURIComponent(photo.targetId)}`;
+      const res = await fetch(endpoint, { method: "DELETE" });
+      if (!res.ok) {
+        throw new Error("Failed to delete item.");
+      }
+    } catch {
+      if (snapshot) {
+        setActivity(snapshot);
+      }
+      setLiveAnnouncement(
+        `Could not delete ${isPost ? "post" : "story"}. Please try again.`
+      );
     }
   }, []);
 
@@ -296,6 +445,8 @@ export function ProfileExperience() {
 
   const profile: UserProfile =
     activity?.profile ?? storedProfile ?? DEMO_USER_PROFILE;
+
+  const profileAccent = useAvatarAccent(profile.avatarUrl);
 
   const collegeMeta = useMemo(
     () =>
@@ -549,11 +700,19 @@ export function ProfileExperience() {
       {/* A. Unified HAU Student Card with Integrated Stats */}
       <section
         aria-label="Your HAU Student Profile Card"
-        className="relative overflow-hidden rounded-3xl border border-zinc-800 bg-[#121216] p-5 text-white shadow-lg sm:p-6"
+        style={{
+          borderColor: `rgba(${profileAccent.r}, ${profileAccent.g}, ${profileAccent.b}, 0.34)`,
+        }}
+        className="relative overflow-hidden rounded-3xl border bg-[#121216] p-5 text-white shadow-lg transition sm:p-6"
       >
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_top_right,rgba(123,17,19,0.48),transparent_60%)]"
+          style={{ backgroundImage: buildDarkGlassGlow(profileAccent) }}
+          className="pointer-events-none absolute inset-0 transition-opacity duration-500"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,rgba(255,255,255,0.05),transparent_32%)]"
         />
 
         <div className="relative space-y-4">
@@ -983,73 +1142,128 @@ export function ProfileExperience() {
                     </div>
                   ) : (
                     <div className="grid grid-cols-3 gap-1.5 sm:gap-2.5">
-                      {photos.map((photo) => (
-                        <button
-                          key={photo.id}
-                          type="button"
-                          onClick={() => {
-                            playAsmrSfx("click");
-                            setLightboxPhoto(photo);
-                          }}
-                          aria-label={
-                            photo.caption
-                              ? `Open photo: ${photo.caption}`
-                              : "Open campus snap photo"
-                          }
-                          className={cn(
-                            "group relative aspect-square cursor-pointer overflow-hidden rounded-xl bg-gradient-to-br text-left transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] sm:aspect-[4/5]",
-                            photo.gradient ??
-                              "from-[#7B1113] via-rose-800 to-amber-700"
-                          )}
-                        >
-                          {photo.mediaUrl && photo.mediaType === "video" ? (
-                            <>
-                              <video
-                                src={photo.mediaUrl}
-                                muted
-                                playsInline
-                                preload="none"
-                                className="absolute inset-0 h-full w-full object-cover transition duration-300 group-hover:scale-105"
-                              />
-                              <span
-                                aria-hidden="true"
-                                className="absolute top-2 right-2 inline-flex h-7 w-7 items-center justify-center rounded-full bg-black/60 text-white"
-                              >
-                                <Video className="h-3.5 w-3.5" strokeWidth={1.5} />
-                              </span>
-                            </>
-                          ) : photo.mediaUrl ? (
-                            <Image
-                              src={photo.mediaUrl}
-                              alt={photo.caption || "Campus story photo"}
-                              fill
-                              sizes="(max-width: 640px) 33vw, 220px"
-                              unoptimized
-                              className="object-cover transition duration-300 group-hover:scale-105"
-                            />
-                          ) : null}
-                          <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent" />
-                          <div className="absolute inset-x-0 bottom-0 p-2 text-white sm:p-2.5">
-                            {photo.campusSpot && (
-                              <p className="inline-flex max-w-full items-center gap-1 truncate text-[11px] font-medium text-zinc-200">
-                                <MapPin
-                                  aria-hidden="true"
-                                  className="h-3 w-3 shrink-0"
-                                  strokeWidth={1.5}
+                      {photos.map((photo) => {
+                        const vis: PostVisibility = photo.visibility ?? "public";
+                        return (
+                          <div
+                            key={photo.id}
+                            className={cn(
+                              "group relative aspect-square overflow-hidden rounded-xl bg-gradient-to-br sm:aspect-[4/5]",
+                              photo.gradient ??
+                                "from-[#7B1113] via-rose-800 to-amber-700"
+                            )}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                playAsmrSfx("click");
+                                setLightboxPhoto(photo);
+                              }}
+                              aria-label={
+                                photo.caption
+                                  ? `Open photo: ${photo.caption}`
+                                  : "Open campus snap photo"
+                              }
+                              className="absolute inset-0 h-full w-full cursor-pointer text-left focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-white"
+                            >
+                              {photo.mediaUrl && photo.mediaType === "video" ? (
+                                <video
+                                  src={photo.mediaUrl}
+                                  muted
+                                  playsInline
+                                  preload="none"
+                                  className="absolute inset-0 h-full w-full object-cover transition duration-300 group-hover:scale-105"
                                 />
-                                <span className="truncate">
-                                  {photo.campusSpot}
-                                </span>
-                              </p>
+                              ) : photo.mediaUrl ? (
+                                <Image
+                                  src={photo.mediaUrl}
+                                  alt={photo.caption || "Campus story photo"}
+                                  fill
+                                  sizes="(max-width: 640px) 33vw, 220px"
+                                  unoptimized
+                                  className="object-cover transition duration-300 group-hover:scale-105"
+                                />
+                              ) : null}
+                              <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent" />
+                              <div className="absolute inset-x-0 bottom-0 p-2 text-white sm:p-2.5">
+                                {photo.campusSpot && (
+                                  <p className="inline-flex max-w-full items-center gap-1 truncate text-[11px] font-medium text-zinc-200">
+                                    <MapPin
+                                      aria-hidden="true"
+                                      className="h-3 w-3 shrink-0"
+                                      strokeWidth={1.5}
+                                    />
+                                    <span className="truncate">
+                                      {photo.campusSpot}
+                                    </span>
+                                  </p>
+                                )}
+                                {photo.caption && (
+                                  <p className="mt-0.5 line-clamp-2 text-xs font-semibold leading-snug text-white">
+                                    {photo.caption}
+                                  </p>
+                                )}
+                              </div>
+                            </button>
+
+                            {/* Top-left compact Video / Privacy badges */}
+                            {(photo.mediaType === "video" ||
+                              vis !== "public") && (
+                              <div className="pointer-events-none absolute top-1.5 left-1.5 z-10 flex items-center gap-1">
+                                {photo.mediaType === "video" && (
+                                  <span
+                                    aria-hidden="true"
+                                    className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-black/60 text-white backdrop-blur-xs"
+                                  >
+                                    <Video
+                                      className="h-3 w-3"
+                                      strokeWidth={1.5}
+                                    />
+                                  </span>
+                                )}
+                                {vis !== "public" && (
+                                  <span
+                                    title={
+                                      vis === "only_me"
+                                        ? "Only me"
+                                        : "Friends only"
+                                    }
+                                    aria-label={`Privacy: ${vis === "only_me" ? "Only me" : "Friends only"}`}
+                                    className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-black/60 text-white backdrop-blur-xs"
+                                  >
+                                    {vis === "only_me" ? (
+                                      <Lock
+                                        className="h-3 w-3"
+                                        strokeWidth={1.5}
+                                      />
+                                    ) : (
+                                      <Users
+                                        className="h-3 w-3"
+                                        strokeWidth={1.5}
+                                      />
+                                    )}
+                                  </span>
+                                )}
+                              </div>
                             )}
-                            {photo.caption && (
-                              <p className="mt-0.5 line-clamp-2 text-xs font-semibold leading-snug text-white">
-                                {photo.caption}
-                              </p>
-                            )}
+
+                            {/* Top-right 3-dot Owner Menu */}
+                            <div className="absolute top-1.5 right-1.5 z-10">
+                              <PhotoOwnerMenu
+                                visibility={vis}
+                                source={photo.source}
+                                onChangeVisibility={(nextVisibility) =>
+                                  handlePhotoVisibilityChange(
+                                    photo,
+                                    nextVisibility
+                                  )
+                                }
+                                onDelete={() => handleDeletePhoto(photo)}
+                              />
+                            </div>
                           </div>
-                        </button>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -1308,9 +1522,9 @@ export function ProfileExperience() {
               }
               transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
               onClick={(e) => e.stopPropagation()}
-              className="max-h-[90dvh] w-full max-w-xl overflow-y-auto rounded-3xl border border-zinc-200 bg-white shadow-2xl"
+              className="flex max-h-[90dvh] w-full max-w-xl flex-col overflow-hidden rounded-3xl border border-zinc-200 bg-white shadow-2xl"
             >
-              <div className="sticky top-0 z-10 flex items-center justify-between border-b border-zinc-100 bg-white/95 px-5 py-4 backdrop-blur-xs">
+              <div className="flex shrink-0 items-center justify-between border-b border-zinc-100 bg-white px-5 py-4">
                 <div>
                   <h2
                     id="edit-profile-modal-title"
@@ -1332,7 +1546,7 @@ export function ProfileExperience() {
                 </button>
               </div>
 
-              <div className="space-y-5 p-5">
+              <div className="subtle-scrollbar min-h-0 flex-1 space-y-5 overflow-y-auto p-5">
                 <AvatarGallery
                   selectedAvatar={draftAvatar}
                   onSelect={setDraftAvatar}
@@ -1497,24 +1711,24 @@ export function ProfileExperience() {
                     {editError}
                   </p>
                 )}
+              </div>
 
-                <div className="flex flex-col-reverse gap-2 border-t border-zinc-100 pt-4 sm:flex-row sm:justify-end">
-                  <button
-                    type="button"
-                    onClick={() => setEditOpen(false)}
-                    className="min-h-[44px] cursor-pointer rounded-2xl border border-zinc-300 bg-white px-5 py-2.5 text-sm font-semibold text-zinc-800 transition hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={savingProfile}
-                    aria-busy={savingProfile}
-                    className="min-h-[44px] cursor-pointer rounded-2xl bg-[#7B1113] px-6 py-2.5 text-sm font-semibold text-white transition hover:bg-[#610d0f] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] disabled:opacity-60"
-                  >
-                    {savingProfile ? "Saving..." : "Save Changes"}
-                  </button>
-                </div>
+              <div className="flex shrink-0 flex-col-reverse gap-2 border-t border-zinc-100 bg-white px-5 py-4 sm:flex-row sm:justify-end">
+                <button
+                  type="button"
+                  onClick={() => setEditOpen(false)}
+                  className="min-h-[44px] cursor-pointer rounded-2xl border border-zinc-300 bg-white px-5 py-2.5 text-sm font-semibold text-zinc-800 transition hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingProfile}
+                  aria-busy={savingProfile}
+                  className="min-h-[44px] cursor-pointer rounded-2xl bg-[#7B1113] px-6 py-2.5 text-sm font-semibold text-white transition hover:bg-[#610d0f] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] disabled:opacity-60"
+                >
+                  {savingProfile ? "Saving..." : "Save Changes"}
+                </button>
               </div>
             </motion.form>
           </motion.div>
@@ -1552,9 +1766,9 @@ export function ProfileExperience() {
               }
               transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
               onClick={(e) => e.stopPropagation()}
-              className="max-h-[85dvh] w-full max-w-md overflow-y-auto rounded-3xl border border-zinc-200 bg-white shadow-2xl"
+              className="flex max-h-[85dvh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-zinc-200 bg-white shadow-2xl"
             >
-              <div className="flex items-center justify-between border-b border-zinc-100 px-5 py-4">
+              <div className="flex shrink-0 items-center justify-between border-b border-zinc-100 px-5 py-4">
                 <div className="flex items-center gap-2">
                   <Users
                     aria-hidden="true"
@@ -1578,7 +1792,7 @@ export function ProfileExperience() {
                 </button>
               </div>
 
-              <div className="p-4">
+              <div className="subtle-scrollbar min-h-0 flex-1 overflow-y-auto p-4">
                 <div
                   role="tablist"
                   aria-label="Connection categories"
@@ -1731,24 +1945,50 @@ export function ProfileExperience() {
                     className="h-full w-full bg-black object-contain"
                   />
                 ) : lightboxPhoto.mediaUrl ? (
-                  <Image
-                    src={lightboxPhoto.mediaUrl}
-                    alt={lightboxPhoto.caption || "Campus photo preview"}
-                    fill
-                    sizes="448px"
-                    unoptimized
-                    className="object-cover"
-                  />
+                  <>
+                    <Image
+                      src={lightboxPhoto.mediaUrl}
+                      alt=""
+                      aria-hidden="true"
+                      fill
+                      sizes="448px"
+                      unoptimized
+                      className="pointer-events-none scale-110 object-cover opacity-45 blur-2xl"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 bg-black/25"
+                    />
+                    <Image
+                      src={lightboxPhoto.mediaUrl}
+                      alt={lightboxPhoto.caption || "Campus photo preview"}
+                      fill
+                      sizes="448px"
+                      unoptimized
+                      className="object-contain"
+                    />
+                  </>
                 ) : null}
                 <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/35" />
-                <button
-                  type="button"
-                  onClick={() => setLightboxPhoto(null)}
-                  aria-label="Close photo preview"
-                  className="absolute top-3 right-3 flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full bg-black/50 text-white transition hover:bg-black/70 focus-visible:outline-2 focus-visible:outline-white"
-                >
-                  <X aria-hidden="true" className="h-4 w-4" strokeWidth={1.5} />
-                </button>
+                <div className="absolute top-3 right-3 flex items-center gap-2">
+                  <PhotoOwnerMenu
+                    visibility={lightboxPhoto.visibility ?? "public"}
+                    source={lightboxPhoto.source}
+                    onChangeVisibility={(nextVisibility) =>
+                      handlePhotoVisibilityChange(lightboxPhoto, nextVisibility)
+                    }
+                    onDelete={() => handleDeletePhoto(lightboxPhoto)}
+                    triggerClassName="h-11 w-11 sm:h-11 sm:w-11"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setLightboxPhoto(null)}
+                    aria-label="Close photo preview"
+                    className="flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-xs transition hover:bg-black/75 focus-visible:outline-2 focus-visible:outline-white"
+                  >
+                    <X aria-hidden="true" className="h-4 w-4" strokeWidth={1.5} />
+                  </button>
+                </div>
                 <div className="absolute inset-x-0 bottom-0 p-4">
                   {lightboxPhoto.campusSpot && (
                     <p className="inline-flex items-center gap-1 text-xs font-medium text-zinc-200">

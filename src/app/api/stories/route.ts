@@ -14,11 +14,19 @@ interface CreateStoryBody {
   authorAvatar?: string;
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   await connection();
   try {
-    const stories = await listActiveStories();
-    return NextResponse.json({ ok: true, stories });
+    const viewerEmail = await getAuthenticatedEmailFromRequest(request);
+    const stories = await listActiveStories(viewerEmail);
+    return NextResponse.json(
+      { ok: true, stories },
+      {
+        headers: {
+          "Cache-Control": "no-store, max-age=0",
+        },
+      }
+    );
   } catch (err) {
     return NextResponse.json(
       {

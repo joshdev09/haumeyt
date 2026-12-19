@@ -9,6 +9,31 @@ export type HauCollege =
 
 export type MusicProvider = "spotify" | "apple";
 
+export type MusicCardAccentTheme =
+  | "auto"
+  | "crimson"
+  | "emerald"
+  | "violet"
+  | "amber"
+  | "sky";
+
+export interface UserMusicCardTrack {
+  id: string;
+  title: string;
+  artist: string;
+  duration: string;
+  albumColor: string;
+}
+
+export interface UserMusicCard {
+  listeningAura: string;
+  topTrack: UserMusicCardTrack;
+  favoriteTracks: UserMusicCardTrack[];
+  vibeTags: string[];
+  accentTheme: MusicCardAccentTheme;
+  updatedAt?: string;
+}
+
 export interface UserProfile {
   id: string;
   email: string;
@@ -23,6 +48,7 @@ export interface UserProfile {
   interests: string[];
   connectedMusicProviders: MusicProvider[];
   topTracks: string[];
+  musicCard?: UserMusicCard | null;
   verifiedHau: boolean;
   rfidTagId?: string;
   createdAt: string;

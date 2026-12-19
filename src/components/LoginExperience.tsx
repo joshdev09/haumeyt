@@ -1,16 +1,28 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
   ArrowLeft,
   ArrowRight,
+  Download,
+  Globe,
   KeyRound,
   Mail,
   RotateCw,
+  Share,
+  X,
 } from "lucide-react";
 import { LoginFluidCanvas } from "@/components/LoginFluidCanvas";
+import {
+  getPwaInstallSnapshot,
+  getServerPwaInstallSnapshot,
+  initPwaInstallCapture,
+  promptNativePwaInstall,
+  subscribePwaInstall,
+} from "@/lib/pwaInstall";
 import {
   cn,
   getStoredProfile,
@@ -57,6 +69,35 @@ export function LoginExperience() {
 
   const [otpDigits, setOtpDigits] = useState<string[]>(["", "", "", "", "", ""]);
   const otpInputRefs = useRef<Array<HTMLInputElement | null>>([]);
+
+  const pwaState = useSyncExternalStore(
+    subscribePwaInstall,
+    getPwaInstallSnapshot,
+    getServerPwaInstallSnapshot
+  );
+  const [installModalOpen, setInstallModalOpen] = useState(false);
+  const [pendingEmailForAuth, setPendingEmailForAuth] = useState<string | null>(
+    null
+  );
+  const [hasContinuedInBrowser, setHasContinuedInBrowser] = useState(false);
+  const [isInstallingPwa, setIsInstallingPwa] = useState(false);
+  const [showManualInstallGuide, setShowManualInstallGuide] = useState(false);
+
+  useEffect(() => {
+    initPwaInstallCapture();
+  }, []);
+
+  useEffect(() => {
+    if (!installModalOpen) return;
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setInstallModalOpen(false);
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [installModalOpen]);
 
   async function requestOtpForEmail(targetEmail: string) {
     setEmailError(null);
@@ -112,7 +153,53 @@ export function LoginExperience() {
     }
 
     playAsmrSfx("click");
+
+    if (!pwaState.installed && !hasContinuedInBrowser) {
+      setPendingEmailForAuth(normalized);
+      setShowManualInstallGuide(false);
+      setInstallModalOpen(true);
+      return;
+    }
+
     await requestOtpForEmail(normalized);
+  }
+
+  async function handleInstallChoice() {
+    if (isInstallingPwa) return;
+    playAsmrSfx("click");
+    const targetEmail = (pendingEmailForAuth ?? email).trim().toLowerCase();
+
+    if (!pwaState.canNativeInstall) {
+      setShowManualInstallGuide(true);
+      return;
+    }
+
+    setIsInstallingPwa(true);
+    try {
+      const outcome = await promptNativePwaInstall();
+      if (outcome === "accepted") {
+        setInstallModalOpen(false);
+        setShowManualInstallGuide(false);
+        if (isValidHauEmail(targetEmail)) {
+          await requestOtpForEmail(targetEmail);
+        }
+      } else if (outcome === "unavailable") {
+        setShowManualInstallGuide(true);
+      }
+    } finally {
+      setIsInstallingPwa(false);
+    }
+  }
+
+  async function handleContinueInBrowser() {
+    playAsmrSfx("tap");
+    const targetEmail = (pendingEmailForAuth ?? email).trim().toLowerCase();
+    setHasContinuedInBrowser(true);
+    setInstallModalOpen(false);
+    setShowManualInstallGuide(false);
+    if (isValidHauEmail(targetEmail)) {
+      await requestOtpForEmail(targetEmail);
+    }
   }
 
   async function handleResendOtp() {
@@ -265,18 +352,29 @@ export function LoginExperience() {
   const prefersReducedMotion = useReducedMotion();
 
   return (
-    <div className="relative flex min-h-dvh flex-col overflow-hidden bg-[#F7F6F3] editorial-grid-bg text-[#0F0F13]">
+    <div className="relative flex min-h-dvh flex-col overflow-hidden bg-white text-[#0F0F13]">
       <LoginFluidCanvas />
 
-      {/* Clean Top Bar (No H Badge) */}
+      {/* Clean Top Bar with Campus Logo */}
       <header className="relative z-10 mx-auto flex w-full max-w-5xl items-center justify-between px-4 py-5 sm:px-8">
-        <div>
-          <span className="block text-sm font-bold tracking-tight text-[#0F0F13]">
-            HAUmeyt
-          </span>
-          <span className="block text-xs text-zinc-600">
-            Holy Angel University
-          </span>
+        <div className="flex items-center gap-3">
+          <Image
+            src="/logo/holyangel_logo.svg"
+            alt="Holy Angel University"
+            width={44}
+            height={44}
+            priority
+            unoptimized
+            className="h-11 w-11 shrink-0 object-contain"
+          />
+          <div>
+            <span className="block text-sm font-bold tracking-tight text-[#0F0F13]">
+              HAUmeyt
+            </span>
+            <span className="block text-xs text-zinc-600">
+              Holy Angel University
+            </span>
+          </div>
         </div>
       </header>
 
@@ -531,6 +629,150 @@ export function LoginExperience() {
           </p>
         </motion.div>
       </main>
+
+      {/* Install HAUmeyt / Continue in Browser Modal */}
+      <AnimatePresence>
+        {installModalOpen && (
+          <motion.div
+            initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setInstallModalOpen(false)}
+            className="fixed inset-0 z-50 flex items-end justify-center bg-zinc-950/55 p-3 backdrop-blur-xs sm:items-center sm:p-4"
+          >
+            <motion.div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="install-haumeyt-modal-title"
+              initial={
+                prefersReducedMotion
+                  ? { opacity: 1 }
+                  : { opacity: 0, scale: 0.96, y: 14 }
+              }
+              animate={
+                prefersReducedMotion
+                  ? { opacity: 1 }
+                  : { opacity: 1, scale: 1, y: 0 }
+              }
+              exit={
+                prefersReducedMotion
+                  ? { opacity: 0 }
+                  : { opacity: 0, scale: 0.96, y: 10 }
+              }
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+              onClick={(event) => event.stopPropagation()}
+              className="relative w-full max-w-sm rounded-3xl border border-zinc-200 bg-white p-6 text-center shadow-2xl"
+            >
+              <button
+                type="button"
+                onClick={() => setInstallModalOpen(false)}
+                aria-label="Close install prompt"
+                className="absolute top-3.5 right-3.5 flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full text-zinc-600 transition hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+              >
+                <X aria-hidden="true" className="h-4 w-4" strokeWidth={1.5} />
+              </button>
+
+              <Image
+                src="/logo/holyangel_logo.svg"
+                alt="Holy Angel University"
+                width={56}
+                height={56}
+                unoptimized
+                className="mx-auto h-14 w-14 object-contain"
+              />
+
+              <h2
+                id="install-haumeyt-modal-title"
+                className="mt-4 text-lg font-bold tracking-tight text-[#0F0F13]"
+              >
+                Install HAUmeyt
+              </h2>
+              <p className="mt-1.5 text-sm leading-relaxed text-zinc-600">
+                Add HAUmeyt to your home screen for faster campus access, or
+                continue right here in your browser.
+              </p>
+
+              {showManualInstallGuide && (
+                <div className="mt-4 rounded-2xl border border-zinc-200 bg-zinc-50 p-3.5 text-left text-xs leading-relaxed text-zinc-800">
+                  {pwaState.isIos ? (
+                    <ol className="space-y-1.5">
+                      <li className="flex items-center gap-1.5">
+                        <span className="font-semibold text-zinc-950">1.</span>
+                        <span>Tap the</span>
+                        <Share
+                          aria-hidden="true"
+                          className="h-3.5 w-3.5 shrink-0 text-[#7B1113]"
+                          strokeWidth={1.5}
+                        />
+                        <span className="font-semibold text-zinc-950">
+                          Share
+                        </span>
+                        <span>button in Safari.</span>
+                      </li>
+                      <li>
+                        <span className="font-semibold text-zinc-950">2.</span>{" "}
+                        Choose{" "}
+                        <span className="font-semibold text-zinc-950">
+                          Add to Home Screen
+                        </span>
+                        .
+                      </li>
+                    </ol>
+                  ) : (
+                    <p>
+                      Open your browser menu and select{" "}
+                      <span className="font-semibold text-zinc-950">
+                        Install app
+                      </span>{" "}
+                      or{" "}
+                      <span className="font-semibold text-zinc-950">
+                        Add to Home Screen
+                      </span>
+                      .
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <div className="mt-5 space-y-2.5">
+                <button
+                  type="button"
+                  disabled={isInstallingPwa}
+                  aria-busy={isInstallingPwa}
+                  onClick={() => {
+                    void handleInstallChoice();
+                  }}
+                  className="inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-[#7B1113] px-5 py-3 text-sm font-semibold text-white transition hover:bg-[#610d0f] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  <Download
+                    aria-hidden="true"
+                    className="h-4 w-4"
+                    strokeWidth={1.5}
+                  />
+                  <span>
+                    {isInstallingPwa ? "Opening installer..." : "Install HAUmeyt"}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    void handleContinueInBrowser();
+                  }}
+                  className="inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-2xl border border-zinc-300 bg-white px-5 py-3 text-sm font-semibold text-zinc-900 transition hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                >
+                  <Globe
+                    aria-hidden="true"
+                    className="h-4 w-4 text-zinc-600"
+                    strokeWidth={1.5}
+                  />
+                  <span>Continue in browser</span>
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

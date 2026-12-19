@@ -26,6 +26,7 @@ import type {
   StoryItem,
   StudentOrg,
   TapIdStudent,
+  UserMusicCard,
   UserProfile,
 } from "@/types";
 
@@ -897,6 +898,7 @@ interface ProfileRow {
   interests: string[] | null;
   connected_music_providers: string[] | null;
   top_tracks: string[] | null;
+  music_card?: UserMusicCard | null;
   verified_hau: boolean;
   rfid_tag_id: string | null;
   created_at: string;
@@ -938,6 +940,7 @@ interface StoryRow {
   media_url: string | null;
   caption: string;
   campus_spot: string;
+  visibility?: PostVisibility | null;
   created_at: string;
   expires_at: string;
 }
@@ -960,6 +963,7 @@ function mapProfileRow(row: ProfileRow): UserProfile {
     interests: row.interests ?? [],
     connectedMusicProviders: providers,
     topTracks: row.top_tracks ?? [],
+    musicCard: row.music_card ?? undefined,
     verifiedHau: Boolean(row.verified_hau),
     rfidTagId: row.rfid_tag_id ?? undefined,
     createdAt: row.created_at,
@@ -997,6 +1001,7 @@ function buildDefaultProfile(
     interests: fallback?.interests ?? ["Campus Life"],
     connectedMusicProviders: fallback?.connectedMusicProviders ?? [],
     topTracks: fallback?.topTracks ?? [],
+    musicCard: fallback?.musicCard,
     verifiedHau: true,
     rfidTagId: fallback?.rfidTagId ?? "HAU-2026-0418",
     createdAt: fallback?.createdAt ?? new Date().toISOString(),
@@ -1056,6 +1061,7 @@ export async function upsertProfile(profile: UserProfile): Promise<UserProfile> 
         interests: clean.interests,
         connected_music_providers: clean.connectedMusicProviders,
         top_tracks: clean.topTracks,
+        music_card: clean.musicCard ?? null,
         verified_hau: clean.verifiedHau,
         rfid_tag_id: clean.rfidTagId ?? null,
         updated_at: new Date().toISOString(),
@@ -2409,18 +2415,32 @@ export async function toggleReplyLike(
   };
 }
 
-export async function listActiveStories(): Promise<StoryItem[]> {
+export async function listActiveStories(
+  viewerEmail?: string | null
+): Promise<StoryItem[]> {
+  const normalizedViewer = viewerEmail?.trim().toLowerCase() ?? null;
   const supabase = getSupabaseAdmin();
 
   if (!supabase) {
-    return fallbackStories.map((story) => ({
-      ...story,
-      reactionCount: fallbackStoryReactions.get(story.id) ?? 0,
-    }));
+    return fallbackStories
+      .filter((story) => {
+        const vis: PostVisibility = story.visibility ?? "public";
+        if (vis === "public") return true;
+        const ownerEmail = `${story.handle.replace(/^@/, "")}@student.hau.edu.ph`.toLowerCase();
+        if (normalizedViewer && ownerEmail === normalizedViewer) return true;
+        if (vis === "only_me") return false;
+        if (!normalizedViewer) return false;
+        return Boolean(fallbackFollows.get(ownerEmail)?.has(normalizedViewer));
+      })
+      .map((story) => ({
+        ...story,
+        visibility: story.visibility ?? "public",
+        reactionCount: fallbackStoryReactions.get(story.id) ?? 0,
+      }));
   }
 
   const nowIso = new Date().toISOString();
-  const { data: storyRows, error: storyError } = await supabase
+  const { data: rawStoryRows, error: storyError } = await supabase
     .from("stories")
     .select("*")
     .gt("expires_at", nowIso)
@@ -2431,7 +2451,52 @@ export async function listActiveStories(): Promise<StoryItem[]> {
   if (storyError) {
     throw new Error(`Failed to fetch stories: ${storyError.message}`);
   }
-  if (!storyRows || storyRows.length === 0) {
+  if (!rawStoryRows || rawStoryRows.length === 0) {
+    return [];
+  }
+
+  const friendsAuthorEmails = normalizedViewer
+    ? Array.from(
+        new Set(
+          rawStoryRows
+            .filter(
+              (row) =>
+                (row.visibility ?? "public") === "friends" &&
+                row.author_email.toLowerCase() !== normalizedViewer
+            )
+            .map((row) => row.author_email.toLowerCase())
+        )
+      )
+    : [];
+
+  const authorsWhoFollowViewer = new Set<string>();
+  if (normalizedViewer && friendsAuthorEmails.length > 0) {
+    const { data: followRows, error: followsError } = await supabase
+      .from("profile_follows")
+      .select("follower_email")
+      .eq("following_email", normalizedViewer)
+      .in("follower_email", friendsAuthorEmails)
+      .returns<Array<{ follower_email: string }>>();
+
+    if (!followsError && followRows) {
+      followRows.forEach((f) =>
+        authorsWhoFollowViewer.add(f.follower_email.toLowerCase())
+      );
+    }
+  }
+
+  const storyRows = rawStoryRows.filter((row) => {
+    const vis: PostVisibility = row.visibility ?? "public";
+    if (vis === "public") return true;
+    const authorEmail = row.author_email.toLowerCase();
+    if (normalizedViewer && authorEmail === normalizedViewer) return true;
+    if (vis === "only_me") return false;
+    return Boolean(
+      normalizedViewer && authorsWhoFollowViewer.has(authorEmail)
+    );
+  });
+
+  if (storyRows.length === 0) {
     return [];
   }
 
@@ -2494,9 +2559,130 @@ export async function listActiveStories(): Promise<StoryItem[]> {
       campusSpot: row.campus_spot,
       postedAt: formatRelativeTime(row.created_at),
       seen: false,
+      visibility: row.visibility ?? "public",
       reactionCount: reactionCountMap.get(row.id) ?? 0,
     };
   });
+}
+
+export async function updateStoryVisibility(
+  storyId: string,
+  actorEmail: string,
+  visibility: PostVisibility
+): Promise<
+  | { status: "ok"; story: StoryItem }
+  | { status: "not_found" }
+  | { status: "forbidden" }
+> {
+  const normalized = actorEmail.trim().toLowerCase();
+  const supabase = getSupabaseAdmin();
+
+  if (!supabase || !UUID_REGEX.test(storyId)) {
+    const idx = fallbackStories.findIndex((s) => s.id === storyId);
+    if (idx === -1) return { status: "not_found" };
+    const existing = fallbackStories[idx];
+    const ownerEmail = `${existing.handle.replace(/^@/, "")}@student.hau.edu.ph`.toLowerCase();
+    if (ownerEmail !== normalized) return { status: "forbidden" };
+    const updated: StoryItem = { ...existing, visibility };
+    fallbackStories[idx] = updated;
+    return { status: "ok", story: updated };
+  }
+
+  const { data: existing, error: fetchError } = await supabase
+    .from("stories")
+    .select("*")
+    .eq("id", storyId)
+    .maybeSingle<StoryRow>();
+
+  if (fetchError) {
+    throw new Error(`Failed to fetch story: ${fetchError.message}`);
+  }
+  if (!existing) {
+    return { status: "not_found" };
+  }
+  if (existing.author_email.toLowerCase() !== normalized) {
+    return { status: "forbidden" };
+  }
+
+  const { data: updated, error: updateError } = await supabase
+    .from("stories")
+    .update({ visibility })
+    .eq("id", storyId)
+    .select("*")
+    .single<StoryRow>();
+
+  if (updateError || !updated) {
+    throw new Error(
+      `Failed to update story privacy: ${updateError?.message ?? "No data returned"}`
+    );
+  }
+
+  const profile = await ensureProfileExists(normalized);
+  return {
+    status: "ok",
+    story: {
+      id: updated.id,
+      authorId: profile.id,
+      authorName: `${profile.firstName} ${profile.lastName}`,
+      handle: profile.handle,
+      college: profile.college,
+      avatarUrl: profile.avatarUrl,
+      mediaGradient: updated.media_gradient,
+      mediaUrl: updated.media_url ?? undefined,
+      caption: updated.caption,
+      campusSpot: updated.campus_spot,
+      postedAt: formatRelativeTime(updated.created_at),
+      seen: false,
+      visibility: updated.visibility ?? "public",
+      reactionCount: 0,
+    },
+  };
+}
+
+export async function deleteStory(
+  storyId: string,
+  actorEmail: string
+): Promise<{ status: "ok" } | { status: "not_found" } | { status: "forbidden" }> {
+  const normalized = actorEmail.trim().toLowerCase();
+  const supabase = getSupabaseAdmin();
+
+  if (!supabase || !UUID_REGEX.test(storyId)) {
+    const idx = fallbackStories.findIndex((s) => s.id === storyId);
+    if (idx === -1) return { status: "not_found" };
+    const existing = fallbackStories[idx];
+    const ownerEmail = `${existing.handle.replace(/^@/, "")}@student.hau.edu.ph`.toLowerCase();
+    if (ownerEmail !== normalized) return { status: "forbidden" };
+    fallbackStories.splice(idx, 1);
+    fallbackStoryReactions.delete(storyId);
+    return { status: "ok" };
+  }
+
+  const { data: existing, error: fetchError } = await supabase
+    .from("stories")
+    .select("id, author_email")
+    .eq("id", storyId)
+    .maybeSingle<{ id: string; author_email: string }>();
+
+  if (fetchError) {
+    throw new Error(`Failed to fetch story: ${fetchError.message}`);
+  }
+  if (!existing) {
+    return { status: "not_found" };
+  }
+  if (existing.author_email.toLowerCase() !== normalized) {
+    return { status: "forbidden" };
+  }
+
+  const { error: deleteError } = await supabase
+    .from("stories")
+    .delete()
+    .eq("id", storyId);
+
+  if (deleteError) {
+    throw new Error(`Failed to delete story: ${deleteError.message}`);
+  }
+
+  return { status: "ok" };
 }
 
 export async function createStory(
@@ -2783,12 +2969,14 @@ export async function getProfileActivity(
       if (story.handle.toLowerCase() === handleLower) {
         photos.push({
           id: `story-${story.id}`,
+          targetId: story.id,
           source: "story",
           mediaUrl: story.mediaUrl,
           gradient: story.mediaGradient,
           caption: story.caption,
           campusSpot: story.campusSpot,
           createdAt: story.postedAt,
+          visibility: story.visibility ?? "public",
         });
       }
     }
@@ -2796,6 +2984,7 @@ export async function getProfileActivity(
       if (post.mediaUrl || post.kind === "snap" || post.imageGradient) {
         photos.push({
           id: `post-${post.id}`,
+          targetId: post.id,
           source: "post",
           mediaUrl: post.mediaUrl,
           mediaType: post.mediaType,
@@ -2803,6 +2992,7 @@ export async function getProfileActivity(
           caption: post.content,
           campusSpot: post.campusSpot,
           createdAt: post.createdAt,
+          visibility: post.visibility ?? "public",
         });
       }
     }
@@ -2968,12 +3158,14 @@ export async function getProfileActivity(
     if (story.media_url || story.media_gradient) {
       photos.push({
         id: `story-${story.id}`,
+        targetId: story.id,
         source: "story",
         mediaUrl: story.media_url ?? undefined,
         gradient: story.media_gradient,
         caption: story.caption,
         campusSpot: story.campus_spot,
         createdAt: formatRelativeTime(story.created_at),
+        visibility: story.visibility ?? "public",
       });
     }
   });
@@ -2981,6 +3173,7 @@ export async function getProfileActivity(
     if (post.mediaUrl || post.kind === "snap" || post.imageGradient) {
       photos.push({
         id: `post-${post.id}`,
+        targetId: post.id,
         source: "post",
         mediaUrl: post.mediaUrl,
         mediaType: post.mediaType,
@@ -2989,6 +3182,7 @@ export async function getProfileActivity(
         caption: post.content,
         campusSpot: post.campusSpot,
         createdAt: post.createdAt,
+        visibility: post.visibility ?? "public",
       });
     }
   });

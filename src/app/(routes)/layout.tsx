@@ -18,13 +18,18 @@ export const metadata: Metadata = {
   title: "HAUmeyt | Holy Angel University Campus Socials",
   description:
     "Verified HAU student social network featuring Tap ID RFID connect, Freedom Wall, Music Twin matching, messaging, and campus orgs.",
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "default",
+    title: "HAUmeyt",
+  },
 };
 
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
-  themeColor: "#F7F6F3",
+  themeColor: "#FFFFFF",
 };
 
 export default function RootLayout({
@@ -39,9 +44,7 @@ export default function RootLayout({
     >
       <body className="min-h-full overflow-x-clip bg-[#FAFAFB] text-[#0F0F13] flex flex-col">
         <Suspense
-          fallback={
-            <div className="min-h-dvh flex-1 bg-[#F7F6F3] editorial-grid-bg" />
-          }
+          fallback={<div className="min-h-dvh flex-1 bg-white" />}
         >
           <AuthGate>{children}</AuthGate>
         </Suspense>

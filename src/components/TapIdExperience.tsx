@@ -1,28 +1,50 @@
 "use client";
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ChangeEvent,
+} from "react";
 import Link from "next/link";
 import Image from "next/image";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
+  AlertTriangle,
+  ArrowLeft,
   ArrowRight,
   BadgeCheck,
+  Camera,
   Check,
+  Copy,
   CreditCard,
-  Disc3,
-  IdCard,
+  Loader2,
   MapPin,
   MessageCircle,
+  MonitorOff,
   Music2,
-  Radio,
   RotateCcw,
+  ScanLine,
   ShieldCheck,
   Smartphone,
+  SwitchCamera,
+  Upload,
   UserPlus,
   Wifi,
+  WifiOff,
+  X,
 } from "lucide-react";
 import { HAU_COLLEGES } from "@/lib/constants";
 import { DEMO_USER_PROFILE, SEED_TAP_STUDENTS } from "@/lib/db";
+import {
+  verifyHauIdFromFile,
+  verifyHauIdFromVideo,
+  type HauScanVerificationFailure,
+  type HauScanVerificationSuccess,
+} from "@/lib/hauIdScanner";
 import {
   cn,
   getStoredProfile,
@@ -30,7 +52,8 @@ import {
   subscribeStoredProfile,
 } from "@/lib/utils";
 import type { TapIdStudent } from "@/types";
-import { SessionShareModal } from "@/components/SessionShareModal";
+import { RfidReaderCanvas } from "@/components/RfidReaderCanvas";
+import { SpotifyIcon } from "@/components/SpotifyIcon";
 
 interface WebNdefRecord {
   recordType: string;
@@ -47,7 +70,7 @@ interface WebNdefReadingEvent {
 }
 
 interface WebNdefReader {
-  scan: () => Promise<void>;
+  scan: (options?: { signal?: AbortSignal }) => Promise<void>;
   addEventListener: (
     type: "reading" | "readingerror",
     listener: (event: WebNdefReadingEvent) => void
@@ -62,10 +85,74 @@ interface WindowWithNdef extends Window {
   NDEFReader?: new () => WebNdefReader;
 }
 
-const subscribeNoop = () => () => {};
-const getNfcSupport = () =>
-  typeof window !== "undefined" && "NDEFReader" in window;
-const getNfcServerSnapshot = () => false;
+interface TapDeviceEnv {
+  hydrated: boolean;
+  isMobile: boolean;
+  nfcSupported: boolean;
+}
+
+interface ScannedRawTag {
+  serialNumber: string;
+  payloadText: string | null;
+}
+
+interface NfcExceptionState {
+  title: string;
+  message: string;
+}
+
+const SERVER_ENV_SNAPSHOT: TapDeviceEnv = {
+  hydrated: false,
+  isMobile: false,
+  nfcSupported: false,
+};
+
+let cachedEnv: TapDeviceEnv | null = null;
+
+function readDeviceEnv(): TapDeviceEnv {
+  if (typeof window === "undefined") {
+    return SERVER_ENV_SNAPSHOT;
+  }
+
+  const coarsePointer = window.matchMedia("(pointer: coarse)").matches;
+  const mobileUa = /android|iphone|ipad|ipod|mobile/i.test(
+    window.navigator.userAgent
+  );
+  const narrowViewport = window.innerWidth < 768;
+  const isMobile = coarsePointer || mobileUa || narrowViewport;
+  const nfcSupported = "NDEFReader" in window;
+
+  if (
+    cachedEnv &&
+    cachedEnv.hydrated &&
+    cachedEnv.isMobile === isMobile &&
+    cachedEnv.nfcSupported === nfcSupported
+  ) {
+    return cachedEnv;
+  }
+
+  cachedEnv = {
+    hydrated: true,
+    isMobile,
+    nfcSupported,
+  };
+  return cachedEnv;
+}
+
+function subscribeDeviceEnv(onStoreChange: () => void): () => void {
+  if (typeof window === "undefined") {
+    return () => {};
+  }
+
+  const mediaQuery = window.matchMedia("(pointer: coarse)");
+  window.addEventListener("resize", onStoreChange);
+  mediaQuery.addEventListener("change", onStoreChange);
+
+  return () => {
+    window.removeEventListener("resize", onStoreChange);
+    mediaQuery.removeEventListener("change", onStoreChange);
+  };
+}
 
 function decodeNdefText(records: WebNdefRecord[]): string {
   for (const record of records) {
@@ -83,146 +170,514 @@ function decodeNdefText(records: WebNdefRecord[]): string {
 
 function matchStudentFromNfc(
   payloadText: string,
-  serialNumber: string,
-  fallbackIndex: number
-): TapIdStudent {
-  const normalized = `${payloadText} ${serialNumber}`.toLowerCase();
+  serialNumber: string
+): TapIdStudent | null {
+  const normalized = `${payloadText} ${serialNumber}`.trim().toLowerCase();
+  if (!normalized) return null;
+
   const matched = SEED_TAP_STUDENTS.find(
     (student) =>
       normalized.includes(student.rfidCode.toLowerCase()) ||
-      normalized.includes(student.firstName.toLowerCase()) ||
-      normalized.includes(student.handle.toLowerCase())
+      normalized.includes(student.handle.toLowerCase()) ||
+      normalized.includes(student.firstName.toLowerCase())
   );
-  return matched ?? SEED_TAP_STUDENTS[fallbackIndex % SEED_TAP_STUDENTS.length];
+  return matched ?? null;
 }
 
+function SadIllustration({ className }: { className?: string }) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      fill="currentColor"
+      aria-hidden="true"
+      viewBox="0 0 176 226"
+      className={className}
+    >
+      <path d="M53.7 12.4c-2.7.7-6.2 2.7-8 4.4a21 21 0 0 1-7.5 4.2A19 19 0 0 0 25 38.5c0 1.2-1.2 2.8-3 3.9-3.9 2.2-7.7 8-8.5 12.8-.4 2.1-.1 5.9.6 8.9 1.3 5.1 1.3 5.2-2.1 11.3-5.3 9.5-4.7 16.3 2.4 25.1l2.4 3-2.1 6.8c-1.7 5.7-1.8 7.3-.9 10.6 1.5 4.7 5.4 8.8 9.3 9.6 2.6.6 2.9 1.1 2.9 4.4 0 4.7 2.8 8.5 7.4 10.2l3.4 1.2-4.3 6.3c-5 7.2-8.1 15.9-10.1 28.1a168 168 0 0 0-2 33.9c1.5 3.8 2.6-.7 3.6-14.6 1.7-24.4 4.9-36.9 11.7-46.2a44 44 0 0 1 28-15.8c2 0 2.3.5 2.3 3.5 0 2.6.9 4.5 3.6 7.5 11.2 12.3 36.1 6.6 43.2-9.9l2.1-4.8 4.9.8a48 48 0 0 1 30 14.3c9.9 10.5 13.2 21.8 14.1 48.1.6 19.3 2 23.2 3.5 10.5 1.1-8.8-.5-29.2-3-38.5a50 50 0 0 0-21.7-30.5l-4.8-2.8 3.4-2.1c5.4-3.3 7-6.5 6.5-12.6-.4-4.3-.1-5.5 1.4-6.4 2.6-1.6 5.8-8.5 5.8-12.6 0-4.5-2.2-8.8-7.1-14.2l-3.8-4.1.1-9.4c.2-11.2-.8-13.5-8.8-20.5-5.1-4.5-5.7-5.5-7.1-11.4-2.6-11.7-7.8-17.7-18.1-21.3-2.4-.9-6.1-3.1-8.3-4.9a26 26 0 0 0-25.4-4.3c-4.2 1.3-5.5 1.3-10.4 0-6.5-1.6-6.2-1.6-12.4 0m14.7 33.4c4.2 4.5 9.1 7.4 11.8 7 1.7-.2 3 .7 5 3.3 1.5 2.1 4.8 4.7 7.7 6 4.4 2.1 5.1 3 6.6 7.4q5.2 15.4 12.6 9.1c3.9-3.3 8.2-3.4 11.4-.1 2 1.9 2.5 3.4 2.5 7.6 0 9.8-6.9 17.2-14.4 15.3-2.3-.5-2.6-.3-2.6 1.9 0 1.3-1.4 5.2-3.2 8.6-3.1 6.1-3.2 6.3-1.9 12.4 1.6 7.7 2.6 9.7 5.1 9.7s2.5 1.1.6 4.8c-5.8 11.1-22.6 16.8-33.4 11.3-5.1-2.6-7.2-5.6-7.1-10.1 0-3.1.1-3.2.9-1.3 1.1 2.8 3 3 3 .3q0-1.9 2.8-2.6c4.7-1 7.4-2.4 6.9-3.7-.2-.6-1.1-1-1.8-.8a35.4 35.4 0 0 1-41.6-18.6c-5.1-9.5-6.4-15.5-7-31.5l-.6-14.6 5-5a36 36 0 0 0 6.4-8.1q1.3-3 4.2-3.5c1.9-.4 5.2-3 9.1-7l6.1-6.5 1.4 2.7c.7 1.5 2.7 4.2 4.5 6" />
+      <path d="M68.5 63.9c-1.5 2.5 8.1 6.7 13.6 5.9 3.9-.5 2.8-2.2-2-3-2.4-.4-5.4-1.4-6.7-2.3-2.7-1.7-4-1.9-4.9-.6m-20.9 3c-.9 1-3.4 2.6-5.6 3.6q-5.8 2.5-3 4c1.1.7 7.8-2 10.2-4.2 1.8-1.6 2.5-5.3 1-5.3q-1 .1-2.6 1.9m27.6 12.3c-1.9 1.9-1.4 6.3.8 8.3 1.9 1.7 2.1 1.7 4 0 2.4-2.2 2.5-4.3.4-7.3q-2.5-3.7-5.2-1m-30 3c-1.7 1.7-1.5 7.3.4 8.9 3.3 2.7 7.2-2.9 5-7.2-1.3-2.8-3.6-3.5-5.4-1.7M57 90.6c-3.3 7.7-3.5 9.9-1 12.4 2.3 2.3 6.5 2.4 6.5.1q-.1-1.3-1.9-1.7c-3.7-.5-4-2.1-1.7-8 2.8-7.5 1.1-10-1.9-2.8m9.3 22.5c-2.4 1.2-4.3 2.7-4.3 3.5 0 1.8 1.4 1.8 5.2-.2a20 20 0 0 1 11.7-1.2c2.9.7 2-2-1-3.1-4.6-1.6-6.8-1.4-11.6 1M45 179.5c-.5 1.4-1.5 6.5-2.1 11.3-1.3 10.4.5 24.7 3.1 24.7 1.1 0 1.4-.8 1-3.5-.8-5.8-.6-23.1.4-29.3.6-4.1.5-5.7-.3-5.7-.6 0-1.6 1.1-2.1 2.5m83.7 2.2c-.9.8-.9 32.8 0 33.6q.6.5 2-.4c1-.9 1.3-4.4 1.3-13.8 0-16.8-.9-21.9-3.3-19.4" />
+    </svg>
+  );
+}
+
+const focusRingClasses =
+  "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]";
+
+const focusRingDarkClasses =
+  "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E5A823]";
+
 export function TapIdExperience() {
+  const prefersReducedMotion = useReducedMotion();
   const storedProfile = useSyncExternalStore(
     subscribeStoredProfile,
     getStoredProfile,
     () => null
   );
-  const nfcSupported = useSyncExternalStore(
-    subscribeNoop,
-    getNfcSupport,
-    getNfcServerSnapshot
+  const env = useSyncExternalStore(
+    subscribeDeviceEnv,
+    readDeviceEnv,
+    () => SERVER_ENV_SNAPSHOT
   );
 
   const currentUser = storedProfile ?? DEMO_USER_PROFILE;
 
-  const [selectedIndex, setSelectedIndex] = useState(0);
-  const [scanState, setScanState] = useState<"idle" | "scanning" | "scanned">("idle");
-  const [scanMode, setScanMode] = useState<"simulation" | "nfc">("simulation");
-  const [scannedStudent, setScannedStudent] = useState<TapIdStudent | null>(null);
+  const [scannerMode, setScannerMode] = useState<"nfc" | "camera">("nfc");
+  const [scanState, setScanState] = useState<"idle" | "scanning" | "scanned">(
+    "idle"
+  );
+  const [scannedStudent, setScannedStudent] = useState<TapIdStudent | null>(
+    null
+  );
+  const [scannedRawTag, setScannedRawTag] = useState<ScannedRawTag | null>(
+    null
+  );
   const [nfcSerialNote, setNfcSerialNote] = useState<string | null>(null);
-  const [nfcError, setNfcError] = useState<string | null>(null);
+  const [nfcNoticeDismissed, setNfcNoticeDismissed] = useState(false);
+  const [nfcRuntimeException, setNfcRuntimeException] =
+    useState<NfcExceptionState | null>(null);
+
+  // Camera ID scanner state
+  const [cameraFacing, setCameraFacing] = useState<"environment" | "user">(
+    "environment"
+  );
+  const [cameraStatus, setCameraStatus] = useState<
+    "idle" | "starting" | "live" | "error"
+  >("idle");
+  const [cameraErrorMessage, setCameraErrorMessage] = useState<string | null>(
+    null
+  );
+  const [cameraVerifying, setCameraVerifying] = useState(false);
+  const [cameraProgress, setCameraProgress] = useState<string>("");
+  const [cameraRejection, setCameraRejection] =
+    useState<HauScanVerificationFailure | null>(null);
+  const [cameraVerified, setCameraVerified] =
+    useState<HauScanVerificationSuccess | null>(null);
+  const [cameraRetryNonce, setCameraRetryNonce] = useState(0);
+
   const [connectedMap, setConnectedMap] = useState<Record<string, boolean>>({});
   const [musicTwinOpen, setMusicTwinOpen] = useState(false);
-  const [shareOpen, setShareOpen] = useState(false);
+  const [linkCopied, setLinkCopied] = useState(false);
+  const [copyAnnouncement, setCopyAnnouncement] = useState("");
 
-  const scanTimerRef = useRef<number | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const stopCameraStream = useCallback(() => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+  }, []);
 
   useEffect(() => {
     return () => {
-      if (scanTimerRef.current !== null) {
-        window.clearTimeout(scanTimerRef.current);
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+      stopCameraStream();
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
       }
     };
+  }, [stopCameraStream]);
+
+  // Derived modal visibility avoids synchronous setState inside useEffect
+  const showUnsupportedModal =
+    env.hydrated &&
+    env.isMobile &&
+    !env.nfcSupported &&
+    scannerMode === "nfc" &&
+    !nfcNoticeDismissed;
+
+  const activeNfcModal: NfcExceptionState | null = useMemo(
+    () =>
+      nfcRuntimeException ??
+      (showUnsupportedModal
+        ? {
+            title: "NFC scanning isn't supported in this browser",
+            message:
+              "This mobile browser does not expose Web NFC hardware reading. Use your camera to scan an official Holy Angel University Student ID instead.",
+          }
+        : null),
+    [nfcRuntimeException, showUnsupportedModal]
+  );
+
+  const handleCloseNfcModal = useCallback(() => {
+    playAsmrSfx("click");
+    setNfcRuntimeException(null);
+    setNfcNoticeDismissed(true);
   }, []);
 
-  const queuedStudent = SEED_TAP_STUDENTS[selectedIndex] ?? SEED_TAP_STUDENTS[0];
+  const handleSwitchToCamera = useCallback(() => {
+    playAsmrSfx("click");
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setScanState("idle");
+    setNfcRuntimeException(null);
+    setNfcNoticeDismissed(true);
+    setCameraRejection(null);
+    setCameraVerified(null);
+    setCameraErrorMessage(null);
+    setCameraStatus("starting");
+    setScannerMode("camera");
+  }, []);
 
-  function startSimulatedTap(targetIndex: number) {
-    if (scanTimerRef.current !== null) {
-      window.clearTimeout(scanTimerRef.current);
+  const handleSwitchToNfc = useCallback(() => {
+    playAsmrSfx("click");
+    stopCameraStream();
+    setCameraStatus("idle");
+    setCameraRejection(null);
+    setCameraVerified(null);
+    setCameraErrorMessage(null);
+    setCameraProgress("");
+    setScannerMode("nfc");
+  }, [stopCameraStream]);
+
+  // Keyboard Escape handler for the NFC Exception Modal
+  useEffect(() => {
+    if (!activeNfcModal) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        handleCloseNfcModal();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeNfcModal, handleCloseNfcModal]);
+
+  // Manage live camera stream when in mobile Camera ID Scan mode
+  useEffect(() => {
+    const shouldRunCamera =
+      env.hydrated &&
+      env.isMobile &&
+      scannerMode === "camera" &&
+      !cameraVerified;
+
+    if (!shouldRunCamera) {
+      stopCameraStream();
+      return;
     }
-    const safeIndex = targetIndex % SEED_TAP_STUDENTS.length;
-    const target = SEED_TAP_STUDENTS[safeIndex];
 
-    playAsmrSfx("tap");
-    setSelectedIndex(safeIndex);
-    setScanMode("simulation");
-    setNfcError(null);
-    setNfcSerialNote(null);
-    setMusicTwinOpen(false);
-    setScanState("scanning");
+    let cancelled = false;
 
-    scanTimerRef.current = window.setTimeout(() => {
-      playAsmrSfx("congrats");
-      setScannedStudent(target);
-      setScanState("scanned");
-      scanTimerRef.current = null;
-    }, 950);
-  }
+    const startStream = async () => {
+      if (
+        typeof navigator === "undefined" ||
+        !navigator.mediaDevices?.getUserMedia
+      ) {
+        if (!cancelled) {
+          setCameraStatus("error");
+          setCameraErrorMessage(
+            "Camera access is not available in this browser. You can upload a photo of your HAU Student ID instead."
+          );
+        }
+        return;
+      }
 
-  function handleTapButtonClick() {
-    if (scanState === "scanning") return;
-    const nextIdx =
-      scanState === "scanned"
-        ? (selectedIndex + 1) % SEED_TAP_STUDENTS.length
-        : selectedIndex;
-    startSimulatedTap(nextIdx);
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: cameraFacing },
+            width: { ideal: 1280 },
+            height: { ideal: 1700 },
+          },
+          audio: false,
+        });
+
+        if (cancelled) {
+          stream.getTracks().forEach((track) => track.stop());
+          return;
+        }
+
+        streamRef.current = stream;
+        const video = videoRef.current;
+        if (video) {
+          video.srcObject = stream;
+          await video.play().catch(() => {});
+        }
+        if (!cancelled) {
+          setCameraErrorMessage(null);
+          setCameraStatus("live");
+        }
+      } catch {
+        if (!cancelled) {
+          setCameraStatus("error");
+          setCameraErrorMessage(
+            "Camera permission was denied or unavailable. Enable camera access in your browser settings or upload a photo of the HAU Student ID."
+          );
+        }
+      }
+    };
+
+    void startStream();
+
+    return () => {
+      cancelled = true;
+      stopCameraStream();
+    };
+  }, [
+    env.hydrated,
+    env.isMobile,
+    scannerMode,
+    cameraFacing,
+    cameraVerified,
+    cameraRetryNonce,
+    stopCameraStream,
+  ]);
+
+  async function handleCopyMobileLink() {
+    if (typeof window === "undefined") return;
+    const url = window.location.href;
+    let copied = false;
+
+    try {
+      if (window.navigator.clipboard?.writeText) {
+        await window.navigator.clipboard.writeText(url);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+
+    if (!copied) {
+      try {
+        const textarea = document.createElement("textarea");
+        textarea.value = url;
+        textarea.setAttribute("readonly", "");
+        textarea.style.position = "fixed";
+        textarea.style.opacity = "0";
+        document.body.appendChild(textarea);
+        textarea.select();
+        copied = document.execCommand("copy");
+        document.body.removeChild(textarea);
+      } catch {
+        copied = false;
+      }
+    }
+
+    if (copied) {
+      playAsmrSfx("click");
+      setLinkCopied(true);
+      setCopyAnnouncement("Page link copied. Open it on your mobile device.");
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setLinkCopied(false);
+        setCopyAnnouncement("");
+        copyTimerRef.current = null;
+      }, 2500);
+    } else {
+      setCopyAnnouncement(
+        "Could not copy link automatically. Copy the page address from your browser bar."
+      );
+    }
   }
 
   async function handleRealNfcScan() {
-    if (!nfcSupported) return;
-    const win = window as WindowWithNdef;
-    if (!win.NDEFReader) return;
-
-    if (scanTimerRef.current !== null) {
-      window.clearTimeout(scanTimerRef.current);
-      scanTimerRef.current = null;
+    if (!env.nfcSupported) {
+      playAsmrSfx("click");
+      setNfcNoticeDismissed(false);
+      return;
     }
 
+    const win = window as WindowWithNdef;
+    if (!win.NDEFReader) {
+      setNfcRuntimeException({
+        title: "NFC scanning isn't supported in this browser",
+        message:
+          "Web NFC is unavailable here. Use your camera to scan an official HAU Student ID instead.",
+      });
+      return;
+    }
+
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     playAsmrSfx("tap");
-    setScanMode("nfc");
-    setNfcError(null);
+    setNfcRuntimeException(null);
     setNfcSerialNote(null);
+    setScannedStudent(null);
+    setScannedRawTag(null);
+    setCameraVerified(null);
     setMusicTwinOpen(false);
     setScanState("scanning");
 
     try {
       const reader = new win.NDEFReader();
-      await reader.scan();
+
+      const cleanupListeners = () => {
+        reader.removeEventListener?.("reading", onReading);
+        reader.removeEventListener?.("readingerror", onReadingError);
+      };
 
       const onReading = (event: WebNdefReadingEvent) => {
+        cleanupListeners();
+        abortControllerRef.current = null;
+
         const textPayload = decodeNdefText(event.message?.records ?? []);
-        const matched = matchStudentFromNfc(
-          textPayload,
-          event.serialNumber ?? "",
-          selectedIndex
-        );
+        const serial = event.serialNumber?.trim() ?? "";
+        const matched = matchStudentFromNfc(textPayload, serial);
+
         playAsmrSfx("congrats");
-        setNfcSerialNote(
-          event.serialNumber ? `NFC Serial ${event.serialNumber}` : "Phone NFC Tag Verified"
-        );
-        setScannedStudent(matched);
+
+        if (matched) {
+          setNfcSerialNote(
+            serial ? `NFC Serial ${serial}` : "Phone NFC Tag Verified"
+          );
+          setScannedStudent(matched);
+          setScannedRawTag(null);
+        } else {
+          setNfcSerialNote(null);
+          setScannedStudent(null);
+          setScannedRawTag({
+            serialNumber: serial || "Unknown serial",
+            payloadText: textPayload || null,
+          });
+        }
         setScanState("scanned");
-        reader.removeEventListener?.("reading", onReading);
       };
 
       const onReadingError = () => {
+        cleanupListeners();
+        abortControllerRef.current = null;
         setScanState("idle");
-        setNfcError(
-          "Could not read that NFC tag cleanly. Hold your phone steady or use Tap HAU Student ID."
-        );
+        setNfcRuntimeException({
+          title: "Could not read that NFC tag",
+          message:
+            "Hold the HAU student ID steady against the back of your phone, or use Camera ID Scan instead.",
+        });
       };
+
+      controller.signal.addEventListener("abort", cleanupListeners, {
+        once: true,
+      });
+
+      await reader.scan({ signal: controller.signal });
+      if (controller.signal.aborted) {
+        cleanupListeners();
+        return;
+      }
 
       reader.addEventListener("reading", onReading);
       reader.addEventListener("readingerror", onReadingError);
-    } catch {
+    } catch (error) {
+      abortControllerRef.current = null;
+      if (error instanceof DOMException && error.name === "AbortError") {
+        return;
+      }
       setScanState("idle");
-      setNfcError(
-        "NFC permission was cancelled or unavailable. You can use Tap HAU Student ID right below."
-      );
+      setNfcRuntimeException({
+        title: "NFC scanning couldn't start",
+        message:
+          "Make sure NFC is enabled in your phone settings and browser permission is allowed, or switch to Camera ID Scan.",
+      });
     }
   }
 
-  function handleToggleConnect(studentId: string) {
+  function handleCancelScan() {
+    playAsmrSfx("click");
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setScanState("idle");
+  }
+
+  async function handleCaptureAndVerify() {
+    const video = videoRef.current;
+    if (!video || cameraVerifying) return;
+
+    playAsmrSfx("tap");
+    setCameraRejection(null);
+    setCameraVerifying(true);
+    setCameraProgress("Checking HAU ID layout...");
+
+    const result = await verifyHauIdFromVideo(video, (stage) => {
+      setCameraProgress(stage);
+    });
+
+    setCameraVerifying(false);
+    setCameraProgress("");
+
+    if (result.accepted) {
+      playAsmrSfx("congrats");
+      stopCameraStream();
+      setCameraStatus("idle");
+      setCameraVerified(result);
+      setCameraRejection(null);
+    } else {
+      setCameraRejection(result);
+    }
+  }
+
+  async function handleFileSelected(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file || cameraVerifying) return;
+
+    playAsmrSfx("tap");
+    setCameraRejection(null);
+    setCameraVerifying(true);
+    setCameraProgress("Checking HAU ID layout...");
+
+    const result = await verifyHauIdFromFile(file, (stage) => {
+      setCameraProgress(stage);
+    });
+
+    setCameraVerifying(false);
+    setCameraProgress("");
+
+    if (result.accepted) {
+      playAsmrSfx("congrats");
+      stopCameraStream();
+      setCameraStatus("idle");
+      setCameraVerified(result);
+      setCameraRejection(null);
+    } else {
+      setCameraRejection(result);
+    }
+  }
+
+  function handleFlipCamera() {
+    playAsmrSfx("click");
+    setCameraStatus("starting");
+    setCameraFacing((prev) => (prev === "environment" ? "user" : "environment"));
+  }
+
+  function handleRetryCamera() {
+    playAsmrSfx("click");
+    setCameraErrorMessage(null);
+    setCameraStatus("starting");
+    setCameraRetryNonce((prev) => prev + 1);
+  }
+
+  function handleResetScanner() {
+    playAsmrSfx("click");
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setScanState("idle");
+    setScannedStudent(null);
+    setScannedRawTag(null);
+    setCameraVerified(null);
+    setCameraRejection(null);
+    setCameraProgress("");
+    setMusicTwinOpen(false);
+    setNfcSerialNote(null);
+    if (scannerMode === "camera") {
+      setCameraStatus("starting");
+      setCameraRetryNonce((prev) => prev + 1);
+    }
+  }
+
+  function handleToggleConnect(targetId: string) {
     playAsmrSfx("select");
     setConnectedMap((prev) => ({
       ...prev,
-      [studentId]: !prev[studentId],
+      [targetId]: !prev[targetId],
     }));
   }
 
@@ -231,578 +686,1410 @@ export function TapIdExperience() {
     setMusicTwinOpen((prev) => !prev);
   }
 
-  function handleResetScanner() {
-    playAsmrSfx("click");
-    if (scanTimerRef.current !== null) {
-      window.clearTimeout(scanTimerRef.current);
-      scanTimerRef.current = null;
-    }
-    setScanState("idle");
-    setScannedStudent(null);
-    setMusicTwinOpen(false);
-    setNfcError(null);
-    setNfcSerialNote(null);
-  }
+  const matchedCameraStudent = cameraVerified?.matchedSeedId
+    ? SEED_TAP_STUDENTS.find((s) => s.id === cameraVerified.matchedSeedId) ??
+      null
+    : null;
 
-  const activeCollegeMeta = scannedStudent
-    ? HAU_COLLEGES.find((c) => c.code === scannedStudent.college)
-    : undefined;
-  const isConnected = scannedStudent ? Boolean(connectedMap[scannedStudent.id]) : false;
+  const activeStudent = scannedStudent ?? matchedCameraStudent;
+  const activeCollegeMeta = activeStudent
+    ? HAU_COLLEGES.find((c) => c.code === activeStudent.college)
+    : cameraVerified?.collegeCode
+      ? HAU_COLLEGES.find((c) => c.code === cameraVerified.collegeCode)
+      : undefined;
+
+  const activeConnectKey = activeStudent
+    ? activeStudent.id
+    : cameraVerified
+      ? `cam-${cameraVerified.studentNumber ?? cameraVerified.studentName}`
+      : "";
+  const isConnected = activeConnectKey
+    ? Boolean(connectedMap[activeConnectKey])
+    : false;
+  const userTag = currentUser.rfidTagId || "HAU-2026-0418";
+
+  const showResultCard =
+    (scannerMode === "nfc" && scanState === "scanned") ||
+    Boolean(cameraVerified);
+
+  const cameraCollegeLabel =
+    cameraVerified?.collegeCode && activeCollegeMeta
+      ? `${cameraVerified.collegeCode} · ${activeCollegeMeta.name}`
+      : cameraVerified?.collegeName ?? "Holy Angel University";
 
   return (
-    <div className="mx-auto w-full max-w-4xl px-4 py-6 sm:px-6 lg:py-8">
+    <div className="mx-auto flex w-full max-w-4xl flex-col px-4 py-5 sm:px-6 md:min-h-dvh md:py-5">
       {/* Top Editorial Header */}
-      <div className="mb-6 flex flex-col gap-4 border-b border-zinc-200/80 pb-5 sm:flex-row sm:items-end sm:justify-between">
+      <header className="mb-6 flex flex-col gap-3 border-b border-zinc-200 pb-5 sm:flex-row sm:items-end sm:justify-between md:mb-4 md:pb-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-zinc-950 sm:text-3xl">
             Tap ID Connect
           </h1>
-          <p className="mt-1 text-sm text-zinc-600">
-            Tap physical HAU student IDs or phone NFC to verify Angelites, connect, and check Music Twin compatibility.
+          <p className="mt-1.5 max-w-xl text-sm leading-relaxed text-zinc-700 sm:text-base">
+            Tap physical HAU student IDs via phone NFC or scan with your camera
+            to verify Angelites and connect.
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5 self-start rounded-2xl border border-zinc-200 bg-white px-3.5 py-2 shadow-2xs sm:self-auto">
-          <CreditCard className="h-4 w-4 text-[#7B1113]" strokeWidth={1.5} />
-          <div className="text-left">
-            <p className="text-[11px] font-medium text-zinc-600">
-              Your Active Tag
-            </p>
-            <p className="font-mono text-xs font-semibold text-zinc-900">
-              {currentUser.rfidTagId ?? "HAU-2026-0418"}
+        <div className="inline-flex shrink-0 items-center gap-3 rounded-2xl border border-zinc-200 bg-white px-4 py-3 shadow-xs">
+          <Image
+            src={currentUser.avatarUrl || DEMO_USER_PROFILE.avatarUrl}
+            alt={`${currentUser.firstName} ${currentUser.lastName}`}
+            width={40}
+            height={40}
+            unoptimized
+            className="h-10 w-10 shrink-0 rounded-full object-cover ring-1 ring-zinc-200"
+          />
+          <div className="leading-tight">
+            <p className="text-xs font-medium text-zinc-700">Your Active Tag</p>
+            <p className="mt-0.5 text-sm font-semibold whitespace-nowrap text-zinc-950 tabular-nums">
+              {userTag}
             </p>
           </div>
         </div>
-      </div>
+      </header>
 
-      {/* Quick Switcher for Seed Students */}
-      <div className="mb-6 rounded-3xl border border-zinc-200/90 bg-white p-3.5 shadow-2xs sm:p-4">
-        <div className="mb-2.5 flex items-center justify-between gap-2 px-1">
-          <span className="text-xs font-semibold text-zinc-700">
-            Quick ID Switcher (Instant Tap)
-          </span>
-          <span className="inline-flex items-center gap-1 text-[11px] text-zinc-500">
-            <Smartphone className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.5} />
-            {nfcSupported ? "Web NFC Ready" : "Simulation Ready"}
-          </span>
-        </div>
+      {/* Live announcement for copy link action */}
+      <p role="status" aria-live="polite" className="sr-only">
+        {copyAnnouncement}
+      </p>
 
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-          {SEED_TAP_STUDENTS.map((student, idx) => {
-            const selected =
-              scanState === "scanned"
-                ? scannedStudent?.id === student.id
-                : selectedIndex === idx;
-            const college = HAU_COLLEGES.find((c) => c.code === student.college);
+      {/* Pre-hydration placeholder matching card footprint */}
+      {!env.hydrated && (
+        <section
+          aria-busy="true"
+          aria-label="Checking device compatibility"
+          className="rounded-3xl border border-zinc-200 bg-white px-6 py-14 text-center shadow-xs sm:px-10"
+        >
+          <div className="mx-auto h-16 w-16 animate-pulse rounded-2xl bg-zinc-100" />
+          <div className="mx-auto mt-6 h-6 w-64 max-w-full animate-pulse rounded-lg bg-zinc-100" />
+          <div className="mx-auto mt-3 h-4 w-80 max-w-full animate-pulse rounded-lg bg-zinc-100" />
+        </section>
+      )}
 
-            return (
-              <motion.button
-                key={student.id}
+      {/* Desktop State — Mobile-Only Enforcement (Open Editorial Layout) */}
+      {env.hydrated && !env.isMobile && (
+        <section
+          aria-labelledby="tap-desktop-heading"
+          className="mx-auto flex w-full max-w-2xl flex-1 flex-col items-center justify-center px-2 py-4 text-center"
+        >
+          <SadIllustration className="mx-auto h-24 w-auto text-zinc-950" />
+
+          <h2
+            id="tap-desktop-heading"
+            className="mt-4 text-2xl font-bold tracking-tight text-zinc-950"
+          >
+            Try Tap ID Connect on mobile
+          </h2>
+
+          <p className="mt-1.5 inline-flex items-center justify-center gap-1.5 text-sm font-semibold text-[#7B1113]">
+            <MonitorOff
+              className="h-4 w-4"
+              strokeWidth={1.5}
+              aria-hidden="true"
+            />
+            <span>Not available on desktop</span>
+          </p>
+
+          <p className="mx-auto mt-2.5 max-w-lg text-sm leading-relaxed text-zinc-700">
+            Tap ID Connect requires a mobile device with built-in NFC hardware
+            or a mobile camera to verify HAU student IDs and is not available on
+            desktop. Open HAUmeyt on your phone to scan student IDs in person.
+          </p>
+
+          <div className="mx-auto mt-6 grid w-full max-w-2xl grid-cols-1 gap-4 border-y border-zinc-200 py-4 sm:grid-cols-3 sm:gap-0 sm:divide-x sm:divide-zinc-200">
+            <div className="flex flex-col items-center px-5 text-center">
+              <Smartphone
+                className="h-5 w-5 text-[#7B1113]"
+                strokeWidth={1.5}
+                aria-hidden="true"
+              />
+              <h3 className="mt-2.5 text-sm font-semibold text-zinc-950">
+                NFC-enabled phone
+              </h3>
+              <p className="mt-1 text-xs leading-relaxed text-zinc-700">
+                Turn on NFC in your phone settings.
+              </p>
+            </div>
+
+            <div className="flex flex-col items-center px-5 text-center">
+              <Wifi
+                className="h-5 w-5 text-[#7B1113]"
+                strokeWidth={1.5}
+                aria-hidden="true"
+              />
+              <h3 className="mt-2.5 text-sm font-semibold text-zinc-950">
+                Android Chrome
+              </h3>
+              <p className="mt-1 text-xs leading-relaxed text-zinc-700">
+                Or use Camera ID Scan on any phone.
+              </p>
+            </div>
+
+            <div className="flex flex-col items-center px-5 text-center">
+              <BadgeCheck
+                className="h-5 w-5 text-[#7B1113]"
+                strokeWidth={1.5}
+                aria-hidden="true"
+              />
+              <h3 className="mt-2.5 text-sm font-semibold text-zinc-950">
+                HAU Student ID
+              </h3>
+              <p className="mt-1 text-xs leading-relaxed text-zinc-700">
+                Official gold and maroon HAU IDs only.
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={handleCopyMobileLink}
+              className={cn(
+                "inline-flex min-h-[48px] cursor-pointer items-center justify-center gap-2 rounded-full bg-[#7B1113] px-6 text-sm font-semibold text-white transition hover:bg-[#5E0D0F]",
+                focusRingClasses
+              )}
+            >
+              {linkCopied ? (
+                <>
+                  <Check
+                    className="h-4 w-4"
+                    strokeWidth={1.5}
+                    aria-hidden="true"
+                  />
+                  <span>Link copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy
+                    className="h-4 w-4"
+                    strokeWidth={1.5}
+                    aria-hidden="true"
+                  />
+                  <span>Copy link for mobile</span>
+                </>
+              )}
+            </button>
+
+            <Link
+              href="/"
+              className={cn(
+                "inline-flex min-h-[48px] cursor-pointer items-center justify-center gap-2 rounded-full border border-zinc-400 bg-white px-6 text-sm font-semibold text-zinc-950 transition hover:bg-zinc-50",
+                focusRingClasses
+              )}
+            >
+              <ArrowLeft
+                className="h-4 w-4"
+                strokeWidth={1.5}
+                aria-hidden="true"
+              />
+              <span>Back to Feed</span>
+            </Link>
+          </div>
+        </section>
+      )}
+
+      {/* Mobile State — Unified Hardware & Optical ID Scanner */}
+      {env.hydrated && env.isMobile && (
+        <div className="space-y-4">
+          {/* Hidden file input for photo upload fallback */}
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            onChange={handleFileSelected}
+            className="sr-only"
+            aria-label="Upload HAU Student ID photo"
+          />
+
+          {/* Scanner Mode Switcher */}
+          {!showResultCard && (
+            <div
+              role="tablist"
+              aria-label="ID scanner mode"
+              className="grid grid-cols-2 border-b border-zinc-200"
+            >
+              <button
+                id="tab-nfc"
                 type="button"
-                whileTap={{ scale: 0.98 }}
-                onClick={() => startSimulatedTap(idx)}
+                role="tab"
+                aria-selected={scannerMode === "nfc"}
+                aria-controls="tap-nfc-panel"
+                onClick={handleSwitchToNfc}
                 className={cn(
-                  "flex items-center gap-3 rounded-2xl border p-2.5 text-left transition",
-                  selected
-                    ? "border-[#7B1113] bg-[#7B1113]/[0.04] ring-1 ring-[#7B1113]/20"
-                    : "border-zinc-200/80 bg-zinc-50/60 hover:border-zinc-300 hover:bg-white"
+                  "relative inline-flex min-h-[48px] cursor-pointer items-center justify-center gap-2 px-4 py-3 text-sm font-semibold transition-colors",
+                  focusRingClasses,
+                  scannerMode === "nfc"
+                    ? "text-zinc-950"
+                    : "text-zinc-700 hover:bg-zinc-50 hover:text-zinc-950"
                 )}
               >
-                <Image
-                  src={student.avatarUrl}
-                  alt={`${student.firstName} ${student.lastName}`}
-                  width={40}
-                  height={40}
-                  unoptimized
-                  className="h-10 w-10 shrink-0 rounded-full object-cover ring-1 ring-zinc-200"
+                <Wifi
+                  className={cn(
+                    "h-4 w-4 transition-colors",
+                    scannerMode === "nfc" ? "text-[#7B1113]" : "text-zinc-700"
+                  )}
+                  strokeWidth={1.75}
+                  aria-hidden="true"
                 />
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
-                    <p className="truncate text-xs font-semibold text-zinc-950">
-                      {student.firstName} {student.lastName}
+                <span>NFC Tap</span>
+                {scannerMode === "nfc" && (
+                  <motion.span
+                    layoutId="tap-scanner-tab-indicator"
+                    aria-hidden="true"
+                    transition={
+                      prefersReducedMotion
+                        ? { duration: 0 }
+                        : { type: "spring", stiffness: 420, damping: 32 }
+                    }
+                    className="absolute right-4 bottom-0 left-4 h-[2.5px] rounded-full bg-[#7B1113]"
+                  />
+                )}
+              </button>
+
+              <button
+                id="tab-camera"
+                type="button"
+                role="tab"
+                aria-selected={scannerMode === "camera"}
+                aria-controls="tap-camera-panel"
+                onClick={handleSwitchToCamera}
+                className={cn(
+                  "relative inline-flex min-h-[48px] cursor-pointer items-center justify-center gap-2 px-4 py-3 text-sm font-semibold transition-colors",
+                  focusRingClasses,
+                  scannerMode === "camera"
+                    ? "text-zinc-950"
+                    : "text-zinc-700 hover:bg-zinc-50 hover:text-zinc-950"
+                )}
+              >
+                <Camera
+                  className={cn(
+                    "h-4 w-4 transition-colors",
+                    scannerMode === "camera"
+                      ? "text-[#7B1113]"
+                      : "text-zinc-700"
+                  )}
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+                <span>Camera ID Scan</span>
+                {scannerMode === "camera" && (
+                  <motion.span
+                    layoutId="tap-scanner-tab-indicator"
+                    aria-hidden="true"
+                    transition={
+                      prefersReducedMotion
+                        ? { duration: 0 }
+                        : { type: "spring", stiffness: 420, damping: 32 }
+                    }
+                    className="absolute right-4 bottom-0 left-4 h-[2.5px] rounded-full bg-[#7B1113]"
+                  />
+                )}
+              </button>
+            </div>
+          )}
+
+          <AnimatePresence mode="wait">
+            {!showResultCard && scannerMode === "nfc" && (
+              <motion.section
+                key="mobile-nfc-scanner"
+                id="tap-nfc-panel"
+                role="tabpanel"
+                aria-labelledby="tab-nfc"
+                initial={prefersReducedMotion ? false : { opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={
+                  prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -8 }
+                }
+                transition={{ duration: prefersReducedMotion ? 0 : 0.2 }}
+                className="overflow-hidden rounded-3xl border border-zinc-200 bg-white shadow-xs"
+              >
+                {/* High-Contrast Top Status Bar (Icon + Text, never color alone) */}
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 bg-zinc-50 px-5 py-3.5">
+                  <div className="inline-flex items-center gap-2 text-xs font-semibold">
+                    {!env.nfcSupported ? (
+                      <>
+                        <WifiOff
+                          className="h-4 w-4 text-amber-900"
+                          strokeWidth={1.5}
+                          aria-hidden="true"
+                        />
+                        <span className="text-amber-900">NFC Unavailable</span>
+                      </>
+                    ) : scanState === "scanning" ? (
+                      <>
+                        <Wifi
+                          className="h-4 w-4 text-emerald-800"
+                          strokeWidth={1.5}
+                          aria-hidden="true"
+                        />
+                        <span className="text-emerald-800">Scanning for ID</span>
+                      </>
+                    ) : (
+                      <>
+                        <Wifi
+                          className="h-4 w-4 text-zinc-900"
+                          strokeWidth={1.5}
+                          aria-hidden="true"
+                        />
+                        <span className="text-zinc-900">Reader Ready</span>
+                      </>
+                    )}
+                  </div>
+                  <span className="text-xs font-semibold text-zinc-700 tabular-nums">
+                    HAU RFID · 13.56 MHz
+                  </span>
+                </div>
+
+                {/* 3D Matte-Black Hardware RFID Reader Stage */}
+                <div className="bg-white px-4 pt-5 pb-2">
+                  <RfidReaderCanvas
+                    scanState={scanState}
+                    nfcSupported={env.nfcSupported}
+                  />
+                </div>
+
+                {/* Clear WCAG 2.2 AA Instructions & Controls */}
+                <div className="px-5 pt-2 pb-6 text-center">
+                  <div aria-live="polite">
+                    <h2
+                      id="tap-nfc-scanner-heading"
+                      className="text-xl font-bold tracking-tight text-zinc-950"
+                    >
+                      {scanState === "scanning"
+                        ? "Hold HAU ID near your phone"
+                        : "Tap HAU Student ID"}
+                    </h2>
+                    <p className="mx-auto mt-2 max-w-sm text-sm leading-relaxed text-zinc-700">
+                      {!env.nfcSupported
+                        ? "Web NFC is unavailable on this browser. Switch to Camera ID Scan to verify an official HAU Student ID."
+                        : scanState === "scanning"
+                          ? "Keep the physical HAU student ID card steady against the back of your device."
+                          : "Start the reader and tap a physical HAU student ID card on the back of your phone."}
                     </p>
-                    {connectedMap[student.id] && (
-                      <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-white">
-                        <Check className="h-2.5 w-2.5" strokeWidth={1.5} />
+                  </div>
+
+                  {/* Scanner Bottom Controls */}
+                  <div className="mt-6 flex flex-col gap-3">
+                    {scanState === "scanning" ? (
+                      <button
+                        type="button"
+                        onClick={handleCancelScan}
+                        className={cn(
+                          "inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-full border border-zinc-400 bg-white px-6 text-sm font-semibold text-zinc-950 transition hover:bg-zinc-50",
+                          focusRingClasses
+                        )}
+                      >
+                        <span>Cancel Scan</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleRealNfcScan}
+                        className={cn(
+                          "inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-[#7B1113] px-6 text-sm font-semibold text-white transition hover:bg-[#5E0D0F]",
+                          focusRingClasses
+                        )}
+                      >
+                        <Wifi
+                          className="h-4 w-4"
+                          strokeWidth={1.5}
+                          aria-hidden="true"
+                        />
+                        <span>Start NFC Scan</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={handleSwitchToCamera}
+                      className={cn(
+                        "inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-full border border-zinc-400 bg-white px-6 text-sm font-semibold text-zinc-950 transition hover:bg-zinc-50",
+                        focusRingClasses
+                      )}
+                    >
+                      <Camera
+                        className="h-4 w-4"
+                        strokeWidth={1.5}
+                        aria-hidden="true"
+                      />
+                      <span>Use Camera Scan</span>
+                    </button>
+                  </div>
+                </div>
+              </motion.section>
+            )}
+
+            {!showResultCard && scannerMode === "camera" && (
+              <motion.section
+                key="mobile-camera-scanner"
+                id="tap-camera-panel"
+                role="tabpanel"
+                aria-labelledby="tab-camera"
+                initial={prefersReducedMotion ? false : { opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={
+                  prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -8 }
+                }
+                transition={{ duration: prefersReducedMotion ? 0 : 0.2 }}
+                className="overflow-hidden rounded-3xl border border-zinc-200 bg-white shadow-xs"
+              >
+                {/* Camera Scanner Top Header (Light High-Contrast) */}
+                <div className="flex items-center justify-between gap-2 border-b border-zinc-200 bg-zinc-50 px-4 py-3">
+                  <div className="min-w-0">
+                    <h2
+                      id="tap-camera-scanner-heading"
+                      className="truncate text-sm font-bold text-zinc-950"
+                    >
+                      HAU ID Optical Scanner
+                    </h2>
+                    <p
+                      aria-live="polite"
+                      className="mt-0.5 text-xs font-medium text-zinc-700"
+                    >
+                      {cameraVerifying
+                        ? cameraProgress || "Analyzing ID..."
+                        : cameraStatus === "live"
+                          ? "Camera live — align HAU ID in frame"
+                          : cameraStatus === "starting"
+                            ? "Starting camera..."
+                            : "Upload or enable camera"}
+                    </p>
+                  </div>
+
+                  {cameraStatus === "live" && (
+                    <button
+                      type="button"
+                      onClick={handleFlipCamera}
+                      aria-label="Switch camera"
+                      className={cn(
+                        "inline-flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-xl border border-zinc-400 bg-white text-zinc-950 transition hover:bg-zinc-100",
+                        focusRingClasses
+                      )}
+                    >
+                      <SwitchCamera
+                        className="h-5 w-5"
+                        strokeWidth={1.5}
+                        aria-hidden="true"
+                      />
+                    </button>
+                  )}
+                </div>
+
+                {/* Live 3:4 Optical Viewfinder (Dark interior for optical contrast) */}
+                <div className="relative aspect-[3/4] w-full overflow-hidden bg-zinc-950">
+                  <video
+                    ref={videoRef}
+                    autoPlay
+                    playsInline
+                    muted
+                    className={cn(
+                      "h-full w-full object-cover",
+                      cameraStatus === "live" ? "opacity-100" : "opacity-0"
+                    )}
+                  />
+
+                  {/* Darkened Mask & Centered CR80 Portrait HAU ID Guide */}
+                  {cameraStatus === "live" && (
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 flex items-center justify-center"
+                    >
+                      <div className="relative aspect-[54/86] w-[72%] max-w-[290px] rounded-2xl shadow-[0_0_0_9999px_rgba(9,9,11,0.58)]">
+                        {/* Gold Top Corner Brackets */}
+                        <span className="absolute -top-0.5 -left-0.5 h-8 w-8 rounded-tl-2xl border-t-4 border-l-4 border-[#E5A823]" />
+                        <span className="absolute -top-0.5 -right-0.5 h-8 w-8 rounded-tr-2xl border-t-4 border-r-4 border-[#E5A823]" />
+                        {/* Maroon/Rose Bottom Corner Brackets */}
+                        <span className="absolute -bottom-0.5 -left-0.5 h-8 w-8 rounded-bl-2xl border-b-4 border-l-4 border-[#E11D48]" />
+                        <span className="absolute -right-0.5 -bottom-0.5 h-8 w-8 rounded-br-2xl border-r-4 border-b-4 border-[#E11D48]" />
+
+                        {/* Official HAU ID Layout Guide */}
+                        <div className="absolute inset-x-0 top-0 h-[13.5%] rounded-t-2xl border-b border-[#E5A823]/60 bg-[#E5A823]/18 flex items-center justify-center px-2">
+                          <span className="text-xs font-semibold tracking-wide text-[#FEF3C7] opacity-90">
+                            HOLY ANGEL UNIVERSITY
+                          </span>
+                        </div>
+
+                        {/* Centered Portrait Box Guide */}
+                        <div className="absolute inset-x-[19%] top-[19%] h-[34%] rounded-md border border-dashed border-white/55" />
+
+                        {/* Bottom Maroon College Bar Guide */}
+                        <div className="absolute inset-x-0 bottom-0 h-[10%] rounded-b-2xl border-t border-[#E11D48]/60 bg-[#7B1113]/40" />
+
+                        {/* Animated Horizontal Laser Scan Line */}
+                        {!prefersReducedMotion && (
+                          <motion.div
+                            initial={{ top: "14%" }}
+                            animate={{
+                              top: cameraVerifying
+                                ? ["10%", "88%", "10%"]
+                                : ["14%", "84%", "14%"],
+                            }}
+                            transition={{
+                              duration: cameraVerifying ? 1.15 : 2.6,
+                              repeat: Infinity,
+                              ease: "easeInOut",
+                            }}
+                            className="absolute right-2 left-2 h-0.5 bg-gradient-to-r from-transparent via-[#E5A823] to-transparent shadow-[0_0_14px_rgba(229,168,35,0.95)]"
+                          />
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Starting / Error Fallback Overlay */}
+                  {cameraStatus !== "live" && (
+                    <div className="absolute inset-0 flex flex-col items-center justify-center px-6 text-center">
+                      {cameraStatus === "starting" ? (
+                        <>
+                          <Loader2
+                            className="h-9 w-9 animate-spin text-[#E5A823]"
+                            strokeWidth={1.5}
+                            aria-hidden="true"
+                          />
+                          <p className="mt-4 text-sm font-medium text-zinc-200">
+                            Opening camera viewfinder...
+                          </p>
+                        </>
+                      ) : (
+                        <>
+                          <div
+                            aria-hidden="true"
+                            className="flex h-16 w-16 items-center justify-center rounded-2xl border border-zinc-700 bg-zinc-800 text-zinc-100"
+                          >
+                            <Camera className="h-8 w-8" strokeWidth={1.5} />
+                          </div>
+                          <p className="mt-4 max-w-xs text-sm leading-relaxed text-zinc-200">
+                            {cameraErrorMessage ??
+                              "Allow camera access to scan the front of an official HAU Student ID."}
+                          </p>
+                          <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                            <button
+                              type="button"
+                              onClick={handleRetryCamera}
+                              className={cn(
+                                "inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-full bg-[#7B1113] px-5 text-sm font-semibold text-white transition hover:bg-[#931619]",
+                                focusRingDarkClasses
+                              )}
+                            >
+                              <Camera
+                                className="h-4 w-4"
+                                strokeWidth={1.5}
+                                aria-hidden="true"
+                              />
+                              <span>Enable Camera</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => fileInputRef.current?.click()}
+                              className={cn(
+                                "inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-full border border-zinc-600 bg-zinc-800 px-5 text-sm font-semibold text-white transition hover:bg-zinc-700",
+                                focusRingDarkClasses
+                              )}
+                            >
+                              <Upload
+                                className="h-4 w-4"
+                                strokeWidth={1.5}
+                                aria-hidden="true"
+                              />
+                              <span>Upload ID Photo</span>
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Verifying Overlay */}
+                  {cameraVerifying && (
+                    <div
+                      aria-live="polite"
+                      className="absolute inset-x-4 bottom-4 flex items-center justify-center gap-2.5 rounded-2xl border border-[#E5A823]/40 bg-zinc-950/90 px-4 py-3 text-sm font-semibold text-white backdrop-blur-xs"
+                    >
+                      <Loader2
+                        className="h-4 w-4 shrink-0 animate-spin text-[#E5A823]"
+                        strokeWidth={1.5}
+                        aria-hidden="true"
+                      />
+                      <span>{cameraProgress || "Verifying HAU ID..."}</span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Strict Rejection Alert (High-Contrast WCAG AA) */}
+                {cameraRejection && (
+                  <div
+                    role="alert"
+                    className="mx-4 mt-4 rounded-2xl border border-red-300 bg-red-50 p-4 text-left text-red-950"
+                  >
+                    <div className="flex items-start gap-2.5">
+                      <AlertTriangle
+                        className="mt-0.5 h-5 w-5 shrink-0 text-red-800"
+                        strokeWidth={1.5}
+                        aria-hidden="true"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <h3 className="text-sm font-bold text-red-950">
+                          {cameraRejection.title}
+                        </h3>
+                        <p className="mt-1 text-xs leading-relaxed text-red-950">
+                          {cameraRejection.reason}
+                        </p>
+                        {cameraRejection.failedChecks.length > 0 && (
+                          <ul className="mt-2.5 list-disc space-y-1 pl-4 text-xs text-red-950">
+                            {cameraRejection.failedChecks.map((check) => (
+                              <li key={check}>{check}</li>
+                            ))}
+                          </ul>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setCameraRejection(null)}
+                          className={cn(
+                            "mt-3 inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-red-400 bg-white px-4 text-xs font-semibold text-red-950 transition hover:bg-red-100",
+                            focusRingClasses
+                          )}
+                        >
+                          <RotateCcw
+                            className="h-3.5 w-3.5"
+                            strokeWidth={1.5}
+                            aria-hidden="true"
+                          />
+                          <span>Scan Again</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Bottom Optical Scanner Controls (Light High-Contrast) */}
+                <div className="space-y-2.5 bg-white p-5">
+                  <p className="text-center text-xs leading-relaxed text-zinc-700">
+                    Fit the front of an official Holy Angel University Student
+                    ID inside the frame. Other cards will be rejected.
+                  </p>
+
+                  <div className="flex flex-col gap-2.5 pt-1">
+                    <button
+                      type="button"
+                      disabled={cameraVerifying || cameraStatus !== "live"}
+                      onClick={handleCaptureAndVerify}
+                      className={cn(
+                        "inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-[#7B1113] px-6 text-sm font-semibold text-white transition hover:bg-[#5E0D0F] disabled:cursor-not-allowed disabled:opacity-50",
+                        focusRingClasses
+                      )}
+                    >
+                      {cameraVerifying ? (
+                        <>
+                          <Loader2
+                            className="h-4 w-4 animate-spin"
+                            strokeWidth={1.5}
+                            aria-hidden="true"
+                          />
+                          <span>Verifying ID...</span>
+                        </>
+                      ) : (
+                        <>
+                          <ScanLine
+                            className="h-4 w-4"
+                            strokeWidth={1.5}
+                            aria-hidden="true"
+                          />
+                          <span>Capture &amp; Verify ID</span>
+                        </>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={cameraVerifying}
+                      onClick={() => fileInputRef.current?.click()}
+                      className={cn(
+                        "inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-full border border-zinc-400 bg-white px-6 text-sm font-semibold text-zinc-950 transition hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-50",
+                        focusRingClasses
+                      )}
+                    >
+                      <Upload
+                        className="h-4 w-4"
+                        strokeWidth={1.5}
+                        aria-hidden="true"
+                      />
+                      <span>Upload ID Photo</span>
+                    </button>
+                  </div>
+                </div>
+              </motion.section>
+            )}
+
+            {/* Verified Angelite Card (NFC Match or Camera Match to Seed Student) */}
+            {showResultCard && activeStudent && (
+              <motion.section
+                key={`scanned-${activeStudent.id}`}
+                aria-labelledby="tap-verified-heading"
+                initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={
+                  prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -8 }
+                }
+                transition={{ duration: prefersReducedMotion ? 0 : 0.25 }}
+                className="overflow-hidden rounded-3xl border border-zinc-200 bg-white shadow-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 bg-zinc-50 px-5 py-3.5 sm:px-8">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-zinc-800">
+                    <ShieldCheck
+                      className="h-4 w-4 text-emerald-700"
+                      strokeWidth={1.5}
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {cameraVerified
+                        ? "HAU ID Verified via Camera"
+                        : nfcSerialNote ?? "HAU NFC Tag Verified"}
+                    </span>
+                  </div>
+                  <span className="text-xs font-semibold text-zinc-700 tabular-nums">
+                    {cameraVerified?.studentNumber ?? activeStudent.rfidCode}
+                  </span>
+                </div>
+
+                <div className="px-5 py-8 text-center sm:px-8">
+                  <div className="relative mx-auto mb-5 h-32 w-32">
+                    <Image
+                      src={
+                        cameraVerified?.portraitDataUrl ??
+                        activeStudent.avatarUrl
+                      }
+                      alt={`${activeStudent.firstName} ${activeStudent.lastName}`}
+                      width={128}
+                      height={128}
+                      unoptimized
+                      className="h-32 w-32 rounded-full border-4 border-white object-cover shadow-md ring-2 ring-[#7B1113]/20"
+                    />
+                    {activeStudent.verifiedHau && (
+                      <span
+                        title="Verified HAU Student"
+                        className="absolute right-0.5 bottom-0.5 flex h-9 w-9 items-center justify-center rounded-full border-2 border-white bg-[#7B1113] text-white shadow-sm"
+                      >
+                        <BadgeCheck
+                          className="h-5 w-5"
+                          strokeWidth={1.5}
+                          aria-hidden="true"
+                        />
                       </span>
                     )}
                   </div>
-                  <div className="mt-0.5 flex items-center gap-1.5">
-                    <span
+
+                  <div className="space-y-2">
+                    <h2
+                      id="tap-verified-heading"
+                      className="text-2xl font-bold tracking-tight text-zinc-950"
+                    >
+                      {activeStudent.firstName} {activeStudent.lastName}
+                    </h2>
+                    <p className="text-sm font-medium text-zinc-700">
+                      {activeStudent.handle} · {activeStudent.yearLevel}
+                    </p>
+
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                      <span
+                        className={cn(
+                          "inline-flex items-center rounded-full border px-3 py-1 text-xs font-semibold",
+                          activeCollegeMeta?.badgeBg ??
+                            "border-zinc-200 bg-zinc-100 text-zinc-900"
+                        )}
+                      >
+                        {activeStudent.college} · {activeStudent.course}
+                      </span>
+                    </div>
+
+                    <p className="inline-flex items-center justify-center gap-1.5 pt-1 text-sm font-medium text-zinc-700">
+                      <MapPin
+                        className="h-4 w-4 text-[#7B1113]"
+                        strokeWidth={1.5}
+                        aria-hidden="true"
+                      />
+                      <span>{activeStudent.campusSpot}</span>
+                    </p>
+                  </div>
+
+                  {/* Primary Actions: Connect & Music Twin */}
+                  <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <button
+                      type="button"
+                      aria-pressed={isConnected}
+                      onClick={() => handleToggleConnect(activeConnectKey)}
                       className={cn(
-                        "rounded-md border px-1.5 py-0.2 text-[10px] font-semibold",
-                        college?.badgeBg ?? "bg-zinc-100 text-zinc-700 border-zinc-200"
+                        "inline-flex min-h-[48px] cursor-pointer items-center justify-center gap-2 rounded-2xl px-4 text-sm font-semibold transition",
+                        focusRingClasses,
+                        isConnected
+                          ? "border border-emerald-300 bg-emerald-50 text-emerald-900"
+                          : "bg-[#7B1113] text-white hover:bg-[#5E0D0F]"
                       )}
                     >
-                      {student.college}
-                    </span>
-                    <span className="truncate font-mono text-[10px] text-zinc-500">
-                      {student.rfidCode}
-                    </span>
+                      {isConnected ? (
+                        <>
+                          <Check
+                            className="h-4 w-4"
+                            strokeWidth={1.5}
+                            aria-hidden="true"
+                          />
+                          <span>Connected</span>
+                        </>
+                      ) : (
+                        <>
+                          <UserPlus
+                            className="h-4 w-4"
+                            strokeWidth={1.5}
+                            aria-hidden="true"
+                          />
+                          <span>Connect</span>
+                        </>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      aria-expanded={musicTwinOpen}
+                      aria-controls="tap-music-twin-panel"
+                      onClick={handleToggleMusicTwin}
+                      className={cn(
+                        "inline-flex min-h-[48px] cursor-pointer items-center justify-center gap-2 rounded-2xl border px-4 text-sm font-semibold transition",
+                        focusRingClasses,
+                        musicTwinOpen
+                          ? "border-zinc-950 bg-zinc-950 text-white"
+                          : "border-zinc-300 bg-white text-zinc-900 hover:bg-zinc-50"
+                      )}
+                    >
+                      <Music2
+                        className="h-4 w-4"
+                        strokeWidth={1.5}
+                        aria-hidden="true"
+                      />
+                      <span>Music Twin</span>
+                    </button>
+                  </div>
+
+                  {/* Collapsible Music Twin Panel */}
+                  <AnimatePresence>
+                    {musicTwinOpen && (
+                      <motion.div
+                        id="tap-music-twin-panel"
+                        initial={
+                          prefersReducedMotion
+                            ? false
+                            : { opacity: 0, height: 0, y: -6 }
+                        }
+                        animate={{ opacity: 1, height: "auto", y: 0 }}
+                        exit={
+                          prefersReducedMotion
+                            ? { opacity: 0 }
+                            : { opacity: 0, height: 0, y: -6 }
+                        }
+                        transition={{
+                          duration: prefersReducedMotion ? 0 : 0.24,
+                          ease: [0.22, 1, 0.36, 1],
+                        }}
+                        className="overflow-hidden text-left"
+                      >
+                        <div className="mt-4 rounded-2xl border border-zinc-800 bg-zinc-950 p-5 text-white">
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex items-center gap-3">
+                              <span
+                                aria-hidden="true"
+                                className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/10"
+                              >
+                                <Music2
+                                  className="h-5 w-5 text-amber-300"
+                                  strokeWidth={1.5}
+                                />
+                              </span>
+                              <div>
+                                <p className="text-xs font-medium text-zinc-300">
+                                  Music Twin Score
+                                </p>
+                                <p className="text-lg font-bold text-white tabular-nums">
+                                  {activeStudent.musicMatchPercent}% Match
+                                </p>
+                              </div>
+                            </div>
+
+                            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/35 bg-emerald-500/20 px-3 py-1 text-xs font-semibold text-emerald-200">
+                              <SpotifyIcon className="h-3.5 w-3.5" />
+                              <span>Spotify</span>
+                            </span>
+                          </div>
+
+                          <div
+                            role="progressbar"
+                            aria-valuenow={activeStudent.musicMatchPercent}
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                            aria-label="Music Twin compatibility"
+                            className="mt-4 h-2 w-full overflow-hidden rounded-full bg-white/15"
+                          >
+                            <motion.div
+                              initial={
+                                prefersReducedMotion ? false : { width: 0 }
+                              }
+                              animate={{
+                                width: `${activeStudent.musicMatchPercent}%`,
+                              }}
+                              transition={{
+                                duration: prefersReducedMotion ? 0 : 0.5,
+                                ease: [0.22, 1, 0.36, 1],
+                              }}
+                              className="h-full rounded-full bg-amber-300"
+                            />
+                          </div>
+
+                          <div className="mt-4 space-y-3">
+                            <div>
+                              <p className="text-xs font-medium text-zinc-300">
+                                Shared Track on Repeat
+                              </p>
+                              <p className="mt-1 flex items-center gap-1.5 text-sm font-semibold text-white">
+                                <Music2
+                                  className="h-4 w-4 text-amber-300"
+                                  strokeWidth={1.5}
+                                  aria-hidden="true"
+                                />
+                                <span>{activeStudent.sharedTrack}</span>
+                              </p>
+                            </div>
+
+                            <div>
+                              <p className="text-xs font-medium text-zinc-300">
+                                Shared Artists
+                              </p>
+                              <div className="mt-1.5 flex flex-wrap gap-2">
+                                {activeStudent.sharedArtists.map((artist) => (
+                                  <span
+                                    key={artist}
+                                    className="rounded-full border border-white/20 bg-white/10 px-3 py-1 text-xs font-medium text-white"
+                                  >
+                                    {artist}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-white/15 pt-3.5">
+                            <span className="text-xs text-zinc-300">
+                              Explore full shared playlists
+                            </span>
+                            <Link
+                              href="/music"
+                              onClick={() => playAsmrSfx("click")}
+                              className="inline-flex min-h-[44px] cursor-pointer items-center gap-1 text-xs font-semibold text-amber-300 transition hover:text-amber-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300"
+                            >
+                              <span>Open Music Twin</span>
+                              <ArrowRight
+                                className="h-3.5 w-3.5"
+                                strokeWidth={1.5}
+                                aria-hidden="true"
+                              />
+                            </Link>
+                          </div>
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+
+                  <p className="mt-5 text-sm leading-relaxed text-zinc-700">
+                    {activeStudent.bio}
+                  </p>
+
+                  <div className="mt-3 flex flex-wrap justify-center gap-2">
+                    {activeStudent.interests.map((interest) => (
+                      <span
+                        key={interest}
+                        className="rounded-full border border-zinc-200 bg-zinc-50 px-3 py-1 text-xs font-medium text-zinc-800"
+                      >
+                        {interest}
+                      </span>
+                    ))}
+                  </div>
+
+                  {/* Bottom Actions */}
+                  <div className="mt-7 flex flex-col gap-3 border-t border-zinc-200 pt-6 sm:flex-row">
+                    <Link
+                      href="/messages"
+                      onClick={() => playAsmrSfx("click")}
+                      className={cn(
+                        "inline-flex min-h-[48px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-2xl border border-zinc-300 bg-white px-4 text-sm font-semibold text-zinc-900 transition hover:bg-zinc-50",
+                        focusRingClasses
+                      )}
+                    >
+                      <MessageCircle
+                        className="h-4 w-4"
+                        strokeWidth={1.5}
+                        aria-hidden="true"
+                      />
+                      <span>Message {activeStudent.firstName}</span>
+                    </Link>
+
+                    <button
+                      type="button"
+                      onClick={handleResetScanner}
+                      className={cn(
+                        "inline-flex min-h-[48px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-2xl border border-[#7B1113]/30 bg-[#7B1113]/8 px-4 text-sm font-semibold text-[#7B1113] transition hover:bg-[#7B1113]/15",
+                        focusRingClasses
+                      )}
+                    >
+                      <RotateCcw
+                        className="h-4 w-4"
+                        strokeWidth={1.5}
+                        aria-hidden="true"
+                      />
+                      <span>Scan Another</span>
+                    </button>
                   </div>
                 </div>
-              </motion.button>
-            );
-          })}
-        </div>
-      </div>
+              </motion.section>
+            )}
 
-      {/* Main Interactive Scanner / Scanned Result Stage */}
-      <AnimatePresence mode="wait">
-        {scanState !== "scanned" || !scannedStudent ? (
-          <motion.section
-            key="scanner-stage"
-            initial={{ opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -8 }}
-            transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-            className="editorial-grid-bg relative overflow-hidden rounded-3xl border border-zinc-200 bg-white px-5 py-10 text-center shadow-xs sm:px-10 sm:py-12"
-          >
-            {/* Radar & Gliding HAU Card Visual */}
-            <div className="relative mx-auto mb-7 flex h-56 w-56 items-center justify-center sm:h-64 sm:w-64">
-              {/* Concentric RFID Radar Rings */}
-              {[0, 1, 2].map((ring) => (
-                <motion.span
-                  key={ring}
-                  initial={{ scale: 0.55, opacity: 0.45 }}
-                  animate={
-                    scanState === "scanning"
-                      ? {
-                          scale: [0.55, 1.35],
-                          opacity: [0.6, 0],
-                        }
-                      : {
-                          scale: [0.75 + ring * 0.14, 0.8 + ring * 0.14],
-                          opacity: [0.22 - ring * 0.05, 0.22 - ring * 0.05],
-                        }
-                  }
-                  transition={
-                    scanState === "scanning"
-                      ? {
-                          duration: 1.5,
-                          repeat: Infinity,
-                          delay: ring * 0.42,
-                          ease: "easeOut",
-                        }
-                      : { duration: 0.4 }
-                  }
-                  className={cn(
-                    "pointer-events-none absolute inset-0 rounded-full border",
-                    scanState === "scanning"
-                      ? "border-[#7B1113]/50"
-                      : "border-zinc-300/70"
-                  )}
-                />
-              ))}
-
-              {/* Reader Pad Base */}
-              <div className="relative flex h-28 w-28 flex-col items-center justify-center rounded-full border border-zinc-200 bg-zinc-50 shadow-inner">
-                <Wifi
-                  className={cn(
-                    "h-8 w-8 rotate-90 transition-colors",
-                    scanState === "scanning" ? "text-[#7B1113]" : "text-zinc-500"
-                  )}
-                  strokeWidth={1.5}
-                />
-                <span className="mt-1 font-mono text-[11px] font-medium text-zinc-600">
-                  {scanState === "scanning" ? "Scanning" : "RFID Pad"}
-                </span>
-              </div>
-
-              {/* Gliding HAU Student ID Card */}
-              <motion.div
-                initial={{ y: -48, rotate: -6, opacity: 0.9 }}
-                animate={
-                  scanState === "scanning"
-                    ? {
-                        y: [-48, 8, -4],
-                        rotate: [-6, 0, -2],
-                        scale: [1, 0.96, 1],
-                      }
-                    : {
-                        y: [-42, -48, -42],
-                        rotate: [-5, -3, -5],
-                      }
+            {/* Verified Physical HAU Student ID Card (OCR Accepted, Not in Seed List) */}
+            {showResultCard && !activeStudent && cameraVerified && (
+              <motion.section
+                key="camera-verified-card"
+                aria-labelledby="tap-camera-verified-heading"
+                initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={
+                  prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -8 }
                 }
-                transition={
-                  scanState === "scanning"
-                    ? { duration: 0.85, ease: [0.22, 1, 0.36, 1] }
-                    : { duration: 3.4, repeat: Infinity, ease: "easeInOut" }
-                }
-                className="pointer-events-none absolute -top-2 w-40 rounded-2xl border border-[#7B1113]/30 bg-gradient-to-br from-[#7B1113] via-[#650e10] to-zinc-950 p-3 text-left text-white shadow-xl"
+                transition={{ duration: prefersReducedMotion ? 0 : 0.25 }}
+                className="overflow-hidden rounded-3xl border border-zinc-200 bg-white shadow-xs"
               >
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-semibold text-amber-300">
-                    HAU ID
-                  </span>
-                  <IdCard className="h-3.5 w-3.5 text-amber-300" strokeWidth={1.5} />
-                </div>
-                <div className="mt-2.5 flex items-center gap-2">
-                  <Image
-                    src={queuedStudent.avatarUrl}
-                    alt={queuedStudent.firstName}
-                    width={24}
-                    height={24}
-                    unoptimized
-                    className="h-6 w-6 rounded-full border border-white/30 object-cover"
-                  />
-                  <div className="min-w-0">
-                    <p className="truncate text-[10px] font-semibold">
-                      {queuedStudent.firstName} {queuedStudent.lastName}
-                    </p>
-                    <p className="truncate font-mono text-[8px] text-white/70">
-                      {queuedStudent.rfidCode}
-                    </p>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 bg-zinc-50 px-5 py-3.5">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-zinc-900">
+                    <ShieldCheck
+                      className="h-4 w-4 text-emerald-700"
+                      strokeWidth={1.5}
+                      aria-hidden="true"
+                    />
+                    <span>Official HAU Student ID Verified</span>
                   </div>
+                  {cameraVerified.studentNumber && (
+                    <span className="text-xs font-semibold text-zinc-700 tabular-nums">
+                      {cameraVerified.studentNumber}
+                    </span>
+                  )}
                 </div>
-              </motion.div>
-            </div>
 
-            <div className="mx-auto max-w-md space-y-2">
-              <h2 className="text-lg font-bold text-zinc-950 sm:text-xl">
-                {scanState === "scanning"
-                  ? scanMode === "nfc"
-                    ? "Listening for Phone NFC..."
-                    : `Reading ${queuedStudent.firstName}'s HAU ID...`
-                  : "Ready to Tap an Angelite"}
-              </h2>
-              <p className="text-sm text-zinc-600">
-                {scanState === "scanning"
-                  ? "Verifying HAU student credentials and syncing Music Twin aura."
-                  : `Queued: ${queuedStudent.firstName} ${queuedStudent.lastName} (${queuedStudent.college}) at ${queuedStudent.campusSpot}.`}
-              </p>
-            </div>
+                <div className="px-5 py-8 text-center">
+                  <div className="relative mx-auto mb-5 h-32 w-32">
+                    <Image
+                      src={cameraVerified.portraitDataUrl}
+                      alt={cameraVerified.studentName}
+                      width={128}
+                      height={128}
+                      unoptimized
+                      className="h-32 w-32 rounded-full border-4 border-white object-cover shadow-md ring-2 ring-[#7B1113]/20"
+                    />
+                    <span
+                      title="Verified HAU Student ID"
+                      className="absolute right-0.5 bottom-0.5 flex h-9 w-9 items-center justify-center rounded-full border-2 border-white bg-[#7B1113] text-white shadow-sm"
+                    >
+                      <BadgeCheck
+                        className="h-5 w-5"
+                        strokeWidth={1.5}
+                        aria-hidden="true"
+                      />
+                    </span>
+                  </div>
 
-            {nfcError && (
-              <div className="mx-auto mt-4 max-w-md rounded-2xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-900">
-                {nfcError}
-              </div>
-            )}
-
-            {/* Primary Controls */}
-            <div className="mt-7 flex flex-col items-center justify-center gap-3 sm:flex-row">
-              <motion.button
-                type="button"
-                whileHover={{ y: -1 }}
-                whileTap={{ scale: 0.96 }}
-                disabled={scanState === "scanning"}
-                aria-busy={scanState === "scanning"}
-                onClick={handleTapButtonClick}
-                className="inline-flex w-full items-center justify-center gap-2.5 rounded-full bg-[#7B1113] px-6 py-3.5 text-sm font-semibold text-white shadow-md shadow-[#7B1113]/20 transition hover:bg-[#650e10] disabled:opacity-60 sm:w-auto"
-              >
-                <Radio className="h-4 w-4" strokeWidth={1.5} />
-                <span>
-                  {scanState === "scanning" ? "Scanning HAU ID..." : "Tap HAU Student ID"}
-                </span>
-              </motion.button>
-
-              {nfcSupported && (
-                <motion.button
-                  type="button"
-                  whileHover={{ y: -1 }}
-                  whileTap={{ scale: 0.96 }}
-                  disabled={scanState === "scanning"}
-                  aria-busy={scanState === "scanning"}
-                  onClick={() => void handleRealNfcScan()}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-full border border-zinc-300 bg-white px-5 py-3.5 text-sm font-semibold text-zinc-900 transition hover:border-zinc-950 disabled:opacity-60 sm:w-auto"
-                >
-                  <IdCard className="h-4 w-4 text-[#7B1113]" strokeWidth={1.5} />
-                  <span>Scan Real Phone NFC</span>
-                </motion.button>
-              )}
-            </div>
-
-            {!nfcSupported && (
-              <p className="mt-4 text-xs text-zinc-500">
-                Web NFC hardware scanning auto-activates on supported Android Chrome phones; instant simulation works everywhere.
-              </p>
-            )}
-          </motion.section>
-        ) : (
-          /* EXACT SCANNED RESULT UI */
-          <motion.section
-            key={`scanned-${scannedStudent.id}`}
-            initial={{ opacity: 0, scale: 0.97, y: 10 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.97, y: -10 }}
-            transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
-            className="mx-auto max-w-lg overflow-hidden rounded-3xl border border-zinc-200 bg-white shadow-sm"
-          >
-            {/* Top Verification Strip */}
-            <div className="flex items-center justify-between border-b border-zinc-100 bg-zinc-50/70 px-5 py-3">
-              <div className="flex items-center gap-2">
-                <span className="inline-flex h-2 w-2 rounded-full bg-emerald-500" />
-                <span className="font-mono text-[11px] font-semibold text-zinc-700">
-                  {scannedStudent.rfidCode}
-                </span>
-                {nfcSerialNote && (
-                  <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700">
-                    {nfcSerialNote}
-                  </span>
-                )}
-              </div>
-
-              <button
-                type="button"
-                onClick={handleResetScanner}
-                className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-600 transition hover:border-zinc-400 hover:text-zinc-950"
-              >
-                <RotateCcw className="h-3 w-3" strokeWidth={1.5} />
-                <span>Tap Another</span>
-              </button>
-            </div>
-
-            <div className="px-5 py-7 text-center sm:px-8">
-              {/* ABOVE: Large Circular PFP (112px+) with Verified HAU Badge */}
-              <motion.div
-                initial={{ scale: 0.86, opacity: 0 }}
-                animate={{ scale: 1, opacity: 1 }}
-                transition={{ type: "spring", stiffness: 320, damping: 24 }}
-                className="relative mx-auto mb-4 h-32 w-32"
-              >
-                <Image
-                  src={scannedStudent.avatarUrl}
-                  alt={`${scannedStudent.firstName} ${scannedStudent.lastName}`}
-                  width={128}
-                  height={128}
-                  unoptimized
-                  className="h-32 w-32 rounded-full border-4 border-white object-cover shadow-lg ring-2 ring-[#7B1113]/20"
-                />
-                {scannedStudent.verifiedHau && (
-                  <span
-                    title="Verified HAU Student"
-                    className="absolute right-0.5 bottom-0.5 flex h-9 w-9 items-center justify-center rounded-full border-2 border-white bg-[#7B1113] text-white shadow-md"
+                  <h2
+                    id="tap-camera-verified-heading"
+                    className="text-2xl font-bold tracking-tight text-zinc-950"
                   >
-                    <BadgeCheck className="h-5 w-5" strokeWidth={1.5} />
-                  </span>
-                )}
-              </motion.div>
-
-              {/* Student Identity */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-center gap-2">
-                  <h2 className="text-2xl font-bold tracking-tight text-zinc-950">
-                    {scannedStudent.firstName} {scannedStudent.lastName}
+                    {cameraVerified.studentName}
                   </h2>
+
+                  {cameraVerified.studentNumber && (
+                    <p className="mt-1.5 text-sm font-semibold text-zinc-700 tabular-nums">
+                      Student ID: {cameraVerified.studentNumber}
+                    </p>
+                  )}
+
+                  <div className="mt-3 flex justify-center">
+                    <span
+                      className={cn(
+                        "inline-flex items-center rounded-full border px-3 py-1 text-xs font-semibold",
+                        activeCollegeMeta?.badgeBg ??
+                          "border-zinc-200 bg-zinc-100 text-zinc-900"
+                      )}
+                    >
+                      {cameraCollegeLabel}
+                    </span>
+                  </div>
+
+                  <div className="mt-7 flex flex-col gap-3 border-t border-zinc-200 pt-6">
+                    <button
+                      type="button"
+                      aria-pressed={isConnected}
+                      onClick={() => handleToggleConnect(activeConnectKey)}
+                      className={cn(
+                        "inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-2xl px-4 text-sm font-semibold transition",
+                        focusRingClasses,
+                        isConnected
+                          ? "border border-emerald-300 bg-emerald-50 text-emerald-900"
+                          : "bg-[#7B1113] text-white hover:bg-[#5E0D0F]"
+                      )}
+                    >
+                      {isConnected ? (
+                        <>
+                          <Check
+                            className="h-4 w-4"
+                            strokeWidth={1.5}
+                            aria-hidden="true"
+                          />
+                          <span>Connected</span>
+                        </>
+                      ) : (
+                        <>
+                          <UserPlus
+                            className="h-4 w-4"
+                            strokeWidth={1.5}
+                            aria-hidden="true"
+                          />
+                          <span>Connect</span>
+                        </>
+                      )}
+                    </button>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <Link
+                        href="/messages"
+                        onClick={() => playAsmrSfx("click")}
+                        className={cn(
+                          "inline-flex min-h-[48px] cursor-pointer items-center justify-center gap-2 rounded-2xl border border-zinc-300 bg-white px-4 text-sm font-semibold text-zinc-900 transition hover:bg-zinc-50",
+                          focusRingClasses
+                        )}
+                      >
+                        <MessageCircle
+                          className="h-4 w-4"
+                          strokeWidth={1.5}
+                          aria-hidden="true"
+                        />
+                        <span>Message</span>
+                      </Link>
+
+                      <button
+                        type="button"
+                        onClick={handleResetScanner}
+                        className={cn(
+                          "inline-flex min-h-[48px] cursor-pointer items-center justify-center gap-2 rounded-2xl border border-[#7B1113]/30 bg-[#7B1113]/8 px-4 text-sm font-semibold text-[#7B1113] transition hover:bg-[#7B1113]/15",
+                          focusRingClasses
+                        )}
+                      >
+                        <RotateCcw
+                          className="h-4 w-4"
+                          strokeWidth={1.5}
+                          aria-hidden="true"
+                        />
+                        <span>Scan Another ID</span>
+                      </button>
+                    </div>
+                  </div>
                 </div>
-                <p className="text-xs font-medium text-zinc-500">
-                  {scannedStudent.handle} • {scannedStudent.yearLevel}
+              </motion.section>
+            )}
+
+            {/* Unlinked Real NFC Tag Card */}
+            {showResultCard && !activeStudent && !cameraVerified && (
+              <motion.section
+                key="scanned-raw-tag"
+                aria-labelledby="tap-raw-heading"
+                initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={
+                  prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -8 }
+                }
+                transition={{ duration: prefersReducedMotion ? 0 : 0.25 }}
+                className="rounded-3xl border border-zinc-200 bg-white px-6 py-10 text-center shadow-xs sm:px-10"
+              >
+                <div
+                  aria-hidden="true"
+                  className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl border border-[#7B1113]/15 bg-[#7B1113]/8 text-[#7B1113]"
+                >
+                  <CreditCard className="h-8 w-8" strokeWidth={1.5} />
+                </div>
+
+                <h2
+                  id="tap-raw-heading"
+                  className="mt-5 text-xl font-bold tracking-tight text-zinc-950 sm:text-2xl"
+                >
+                  HAU NFC Tag Detected
+                </h2>
+
+                <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-zinc-700">
+                  Your phone read this NFC tag, though it isn&apos;t linked to a
+                  registered Angelite profile yet.
                 </p>
 
-                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-                  <span
+                <dl className="mx-auto mt-6 max-w-md space-y-3 rounded-2xl border border-zinc-200 bg-zinc-50 p-4 text-left">
+                  <div>
+                    <dt className="text-xs font-medium text-zinc-700">
+                      Tag Serial Number
+                    </dt>
+                    <dd className="mt-0.5 text-sm font-semibold break-all text-zinc-950 tabular-nums">
+                      {scannedRawTag?.serialNumber ?? "Unknown serial"}
+                    </dd>
+                  </div>
+                  {scannedRawTag?.payloadText && (
+                    <div className="border-t border-zinc-200 pt-3">
+                      <dt className="text-xs font-medium text-zinc-700">
+                        Tag Payload
+                      </dt>
+                      <dd className="mt-0.5 text-sm font-medium break-all text-zinc-900">
+                        {scannedRawTag.payloadText}
+                      </dd>
+                    </div>
+                  )}
+                </dl>
+
+                <div className="mt-7 flex flex-col justify-center gap-3 sm:flex-row">
+                  <button
+                    type="button"
+                    onClick={handleResetScanner}
                     className={cn(
-                      "inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-semibold",
-                      activeCollegeMeta?.badgeBg ??
-                        "border-zinc-200 bg-zinc-100 text-zinc-800"
+                      "inline-flex min-h-[48px] cursor-pointer items-center justify-center gap-2 rounded-full bg-[#7B1113] px-7 text-sm font-semibold text-white transition hover:bg-[#5E0D0F]",
+                      focusRingClasses
                     )}
                   >
-                    {scannedStudent.college} • {scannedStudent.course}
-                  </span>
-                </div>
+                    <RotateCcw
+                      className="h-4 w-4"
+                      strokeWidth={1.5}
+                      aria-hidden="true"
+                    />
+                    <span>Scan Another</span>
+                  </button>
 
-                <div className="inline-flex items-center justify-center gap-1.5 pt-1 text-xs font-medium text-zinc-600">
-                  <MapPin className="h-3.5 w-3.5 text-[#7B1113]" strokeWidth={1.5} />
-                  <span>{scannedStudent.campusSpot}</span>
-                </div>
-              </div>
-
-              {/* DIRECTLY BELOW THE PFP: Two Prominent Side-by-Side Buttons (Connect & Music Twin) */}
-              <div className="mt-6 grid grid-cols-2 gap-3">
-                <motion.button
-                  type="button"
-                  whileTap={{ scale: 0.94 }}
-                  animate={{ scale: isConnected ? [1, 1.04, 1] : 1 }}
-                  transition={{ type: "spring", stiffness: 420, damping: 24 }}
-                  onClick={() => handleToggleConnect(scannedStudent.id)}
-                  className={cn(
-                    "inline-flex items-center justify-center gap-2 rounded-2xl px-4 py-3 text-sm font-semibold transition",
-                    isConnected
-                      ? "border border-emerald-200 bg-emerald-50 text-emerald-800 shadow-2xs"
-                      : "bg-[#7B1113] text-white shadow-sm shadow-[#7B1113]/20 hover:bg-[#650e10]"
-                  )}
-                >
-                  {isConnected ? (
-                    <>
-                      <Check className="h-4 w-4" strokeWidth={1.5} />
-                      <span>Connected</span>
-                    </>
-                  ) : (
-                    <>
-                      <UserPlus className="h-4 w-4" strokeWidth={1.5} />
-                      <span>Connect</span>
-                    </>
-                  )}
-                </motion.button>
-
-                <motion.button
-                  type="button"
-                  whileTap={{ scale: 0.94 }}
-                  onClick={handleToggleMusicTwin}
-                  className={cn(
-                    "inline-flex items-center justify-center gap-2 rounded-2xl border px-4 py-3 text-sm font-semibold transition",
-                    musicTwinOpen
-                      ? "border-zinc-950 bg-zinc-950 text-white"
-                      : "border-zinc-200 bg-white text-zinc-900 hover:border-zinc-400 hover:bg-zinc-50"
-                  )}
-                >
-                  <Music2 className="h-4 w-4" strokeWidth={1.5} />
-                  <span>Music Twin</span>
-                </motion.button>
-              </div>
-
-              {/* Inline Animated Music Twin Compatibility Card */}
-              <AnimatePresence>
-                {musicTwinOpen && (
-                  <motion.div
-                    initial={{ opacity: 0, height: 0, y: -6 }}
-                    animate={{ opacity: 1, height: "auto", y: 0 }}
-                    exit={{ opacity: 0, height: 0, y: -6 }}
-                    transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
-                    className="overflow-hidden text-left"
+                  <button
+                    type="button"
+                    onClick={handleSwitchToCamera}
+                    className={cn(
+                      "inline-flex min-h-[48px] cursor-pointer items-center justify-center gap-2 rounded-full border border-zinc-300 bg-white px-7 text-sm font-semibold text-zinc-900 transition hover:bg-zinc-50",
+                      focusRingClasses
+                    )}
                   >
-                    <div className="mt-4 rounded-2xl border border-zinc-200 bg-gradient-to-br from-zinc-950 via-zinc-900 to-[#3d0a0c] p-4 text-white shadow-inner">
-                      <div className="flex items-center justify-between gap-3">
-                        <div className="flex items-center gap-2">
-                          <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-white/10">
-                            <Music2 className="h-4 w-4 text-amber-300" strokeWidth={1.5} />
-                          </span>
-                          <div>
-                            <p className="text-xs font-medium text-zinc-300">
-                              Music Twin Score
-                            </p>
-                            <p className="text-lg font-bold text-white">
-                              {scannedStudent.musicMatchPercent}% Match
-                            </p>
-                          </div>
-                        </div>
+                    <Camera
+                      className="h-4 w-4"
+                      strokeWidth={1.5}
+                      aria-hidden="true"
+                    />
+                    <span>Try Camera ID Scan</span>
+                  </button>
+                </div>
+              </motion.section>
+            )}
+          </AnimatePresence>
+        </div>
+      )}
 
-                        <span
-                          className={cn(
-                            "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold",
-                            scannedStudent.musicProvider === "spotify"
-                              ? "bg-[#1DB954]/20 text-[#1DB954]"
-                              : "bg-[#FA243C]/20 text-[#ff6b7d]"
-                          )}
-                        >
-                          <Disc3 className="h-3.5 w-3.5" strokeWidth={1.5} />
-                          {scannedStudent.musicProvider === "spotify"
-                            ? "Spotify"
-                            : "Apple Music"}
-                        </span>
-                      </div>
-
-                      <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
-                        <motion.div
-                          initial={{ width: 0 }}
-                          animate={{ width: `${scannedStudent.musicMatchPercent}%` }}
-                          transition={{ duration: 0.65, ease: [0.22, 1, 0.36, 1] }}
-                          className="h-full rounded-full bg-gradient-to-r from-[#E5A823] to-[#1DB954]"
-                        />
-                      </div>
-
-                      <div className="mt-3.5 space-y-2.5">
-                        <div>
-                          <p className="text-[11px] font-medium text-zinc-300">
-                            Shared Track on Repeat
-                          </p>
-                          <p className="mt-0.5 flex items-center gap-1.5 text-xs font-semibold text-white">
-                            <Music2 className="h-3.5 w-3.5 text-amber-300" strokeWidth={1.5} />
-                            {scannedStudent.sharedTrack}
-                          </p>
-                        </div>
-
-                        <div>
-                          <p className="text-[11px] font-medium text-zinc-300">
-                            Shared Artists
-                          </p>
-                          <div className="mt-1.5 flex flex-wrap gap-1.5">
-                            {scannedStudent.sharedArtists.map((artist) => (
-                              <span
-                                key={artist}
-                                className="rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 text-[11px] font-medium text-zinc-100"
-                              >
-                                {artist}
-                              </span>
-                            ))}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="mt-4 flex items-center justify-between border-t border-white/10 pt-3">
-                        <span className="text-[11px] text-zinc-300">
-                          Want to explore full shared playlists?
-                        </span>
-                        <Link
-                          href="/music"
-                          onClick={() => playAsmrSfx("click")}
-                          className="inline-flex items-center gap-1 text-xs font-semibold text-amber-300 transition hover:text-amber-200"
-                        >
-                          <span>Music Twin</span>
-                          <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.5} />
-                        </Link>
-                      </div>
-                    </div>
-                  </motion.div>
+      {/* NFC Exception Modal (unsupported browser or runtime NFC error) */}
+      <AnimatePresence>
+        {activeNfcModal && (
+          <motion.div
+            key="nfc-exception-backdrop"
+            initial={prefersReducedMotion ? false : { opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: prefersReducedMotion ? 0 : 0.18 }}
+            onClick={handleCloseNfcModal}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+          >
+            <motion.div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="nfc-exception-heading"
+              aria-describedby="nfc-exception-desc"
+              initial={
+                prefersReducedMotion ? false : { opacity: 0, scale: 0.95, y: 8 }
+              }
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={
+                prefersReducedMotion
+                  ? { opacity: 0 }
+                  : { opacity: 0, scale: 0.96, y: 6 }
+              }
+              transition={{ duration: prefersReducedMotion ? 0 : 0.2 }}
+              onClick={(event) => event.stopPropagation()}
+              className="relative w-full max-w-sm rounded-3xl border border-zinc-200 bg-white p-6 text-center shadow-2xl"
+            >
+              <button
+                type="button"
+                onClick={handleCloseNfcModal}
+                aria-label="Close dialog"
+                className={cn(
+                  "absolute top-3 right-3 inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full text-zinc-700 transition hover:bg-zinc-100 hover:text-zinc-950",
+                  focusRingClasses
                 )}
-              </AnimatePresence>
+              >
+                <X className="h-5 w-5" strokeWidth={1.5} aria-hidden="true" />
+              </button>
 
-              {/* Bio & Interests */}
-              <p className="mt-5 text-sm leading-relaxed text-zinc-600">
-                {scannedStudent.bio}
+              <SadIllustration className="mx-auto mt-2 h-24 w-auto text-zinc-950" />
+
+              <h2
+                id="nfc-exception-heading"
+                className="mt-4 text-xl font-bold tracking-tight text-zinc-950"
+              >
+                {activeNfcModal.title}
+              </h2>
+
+              <p className="mt-2 inline-flex items-center justify-center gap-1.5 text-sm font-medium text-[#7B1113]">
+                <WifiOff
+                  className="h-4 w-4"
+                  strokeWidth={1.5}
+                  aria-hidden="true"
+                />
+                <span>Web NFC unavailable</span>
               </p>
 
-              <div className="mt-3 flex flex-wrap justify-center gap-1.5">
-                {scannedStudent.interests.map((interest) => (
-                  <span
-                    key={interest}
-                    className="rounded-full border border-zinc-200 bg-zinc-50 px-2.5 py-1 text-[11px] font-medium text-zinc-700"
-                  >
-                    {interest}
-                  </span>
-                ))}
-              </div>
+              <p
+                id="nfc-exception-desc"
+                className="mt-3 text-sm leading-relaxed text-zinc-700"
+              >
+                {activeNfcModal.message}
+              </p>
 
-              {/* Safety Share Session Details & Quick Chat */}
-              <div className="mt-6 flex flex-col gap-2.5 border-t border-zinc-100 pt-5 sm:flex-row">
+              <div className="mt-6 flex flex-col gap-2.5">
                 <button
                   type="button"
-                  onClick={() => {
-                    playAsmrSfx("click");
-                    setShareOpen(true);
-                  }}
-                  className="inline-flex flex-1 items-center justify-center gap-2 rounded-2xl border border-[#7B1113]/25 bg-[#7B1113]/[0.06] px-4 py-2.5 text-xs font-semibold text-[#7B1113] transition hover:bg-[#7B1113]/10"
+                  onClick={handleSwitchToCamera}
+                  className={cn(
+                    "inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-[#7B1113] px-5 text-sm font-semibold text-white transition hover:bg-[#5E0D0F]",
+                    focusRingClasses
+                  )}
                 >
-                  <ShieldCheck className="h-4 w-4" strokeWidth={1.5} />
-                  <span>Share Session Details</span>
+                  <Camera
+                    className="h-4 w-4"
+                    strokeWidth={1.5}
+                    aria-hidden="true"
+                  />
+                  <span>Use Camera Scan Instead</span>
                 </button>
 
-                <Link
-                  href="/messages"
-                  onClick={() => playAsmrSfx("click")}
-                  className="inline-flex flex-1 items-center justify-center gap-2 rounded-2xl border border-zinc-200 bg-white px-4 py-2.5 text-xs font-semibold text-zinc-800 transition hover:bg-zinc-50"
+                <button
+                  type="button"
+                  onClick={handleCloseNfcModal}
+                  className={cn(
+                    "inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center rounded-full border border-zinc-400 bg-white px-5 text-sm font-semibold text-zinc-950 transition hover:bg-zinc-50",
+                    focusRingClasses
+                  )}
                 >
-                  <MessageCircle className="h-4 w-4" strokeWidth={1.5} />
-                  <span>Message {scannedStudent.firstName}</span>
-                </Link>
+                  Close
+                </button>
               </div>
-            </div>
-          </motion.section>
+            </motion.div>
+          </motion.div>
         )}
       </AnimatePresence>
-
-      {/* Pre-filled Session Share Modal */}
-      <SessionShareModal
-        key={`${scannedStudent?.id ?? "default"}-${shareOpen ? "open" : "closed"}`}
-        open={shareOpen}
-        onClose={() => setShareOpen(false)}
-        defaultPartnerName={
-          scannedStudent
-            ? `${scannedStudent.firstName} ${scannedStudent.lastName}`
-            : undefined
-        }
-        defaultCampusSpot={scannedStudent?.campusSpot}
-      />
     </div>
   );
 }

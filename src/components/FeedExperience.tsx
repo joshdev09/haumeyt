@@ -885,6 +885,48 @@ export function FeedExperience() {
     viewerGroups,
   ]);
 
+  const goToNextGroup = useCallback(() => {
+    clearStoryHoldState();
+    setStorySlideDirection(1);
+    setStoryPaused(false);
+    setActiveViewer((prev) => {
+      if (!prev) return null;
+      const gIdx = viewerGroups.findIndex((g) => g.authorKey === prev.groupKey);
+      if (gIdx === -1) return null;
+      const nextGroupIdx = gIdx + 1;
+      if (nextGroupIdx >= viewerGroups.length) {
+        return null;
+      }
+      const nextGroup = viewerGroups[nextGroupIdx];
+      const firstUnseenIdx = nextGroup.items.findIndex((item) => !item.seen);
+      const startIdx = firstUnseenIdx >= 0 ? firstUnseenIdx : 0;
+      if (nextGroup.items[startIdx]) {
+        markStorySeenById(nextGroup.items[startIdx].id);
+      }
+      return { groupKey: nextGroup.authorKey, itemIndex: startIdx };
+    });
+  }, [clearStoryHoldState, markStorySeenById, viewerGroups]);
+
+  const goToPrevGroup = useCallback(() => {
+    clearStoryHoldState();
+    setStorySlideDirection(-1);
+    setStoryPaused(false);
+    setActiveViewer((prev) => {
+      if (!prev) return null;
+      const gIdx = viewerGroups.findIndex((g) => g.authorKey === prev.groupKey);
+      if (gIdx <= 0) {
+        return prev;
+      }
+      const prevGroup = viewerGroups[gIdx - 1];
+      const firstUnseenIdx = prevGroup.items.findIndex((item) => !item.seen);
+      const startIdx = firstUnseenIdx >= 0 ? firstUnseenIdx : 0;
+      if (prevGroup.items[startIdx]) {
+        markStorySeenById(prevGroup.items[startIdx].id);
+      }
+      return { groupKey: prevGroup.authorKey, itemIndex: startIdx };
+    });
+  }, [clearStoryHoldState, markStorySeenById, viewerGroups]);
+
   // Reset elapsed progress whenever the active story changes
   useEffect(() => {
     storyElapsedRef.current = 0;
@@ -997,12 +1039,12 @@ export function FeedExperience() {
     clearStoryHoldState();
     if (info.offset.x < -50 || info.velocity.x < -250) {
       playAsmrSfx("swipe");
-      goToNextStory();
+      goToNextGroup();
       return;
     }
     if (info.offset.x > 50 || info.velocity.x > 250) {
       playAsmrSfx("swipe");
-      goToPrevStory();
+      goToPrevGroup();
       return;
     }
     if (info.offset.y > 90) {
@@ -2259,8 +2301,8 @@ export function FeedExperience() {
                       </div>
 
                       {/* Action Bar */}
-                      <div className="mt-3.5 flex flex-wrap items-center justify-between gap-1.5 border-t border-zinc-100 pt-2.5 sm:gap-2">
-                        <div className="flex items-center gap-1 sm:gap-2">
+                      <div className="mt-3.5 flex flex-nowrap items-center justify-between gap-0.5 border-t border-zinc-100 pt-2.5 sm:gap-2">
+                        <div className="flex items-center gap-0.5 sm:gap-2">
                           {/* Like */}
                           <motion.button
                             type="button"
@@ -2269,7 +2311,7 @@ export function FeedExperience() {
                             whileTap={{ scale: 0.88 }}
                             onClick={() => handleToggleLike(post.id)}
                             className={cn(
-                              "inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-medium transition sm:min-h-[40px] sm:min-w-[40px]",
+                              "inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-full px-2 py-1.5 text-sm font-medium transition sm:min-h-[40px] sm:min-w-[40px] sm:px-3",
                               post.likedByMe
                                 ? "bg-rose-50 text-rose-700"
                                 : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950"
@@ -2303,7 +2345,7 @@ export function FeedExperience() {
                             aria-label={`${isRepliesOpen ? "Hide" : "Show"} replies (${post.replies.length})`}
                             onClick={() => handleToggleReplies(post.id)}
                             className={cn(
-                              "inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-medium transition sm:min-h-[40px] sm:min-w-[40px]",
+                              "inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-full px-2 py-1.5 text-sm font-medium transition sm:min-h-[40px] sm:min-w-[40px] sm:px-3",
                               isRepliesOpen
                                 ? "bg-zinc-100 text-zinc-950"
                                 : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950"
@@ -2325,7 +2367,7 @@ export function FeedExperience() {
                             whileTap={{ scale: 0.9 }}
                             onClick={() => handleToggleRepost(post.id)}
                             className={cn(
-                              "inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-medium transition sm:min-h-[40px] sm:min-w-[40px]",
+                              "inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-full px-2 py-1.5 text-sm font-medium transition sm:min-h-[40px] sm:min-w-[40px] sm:px-3",
                               isReposted
                                 ? "bg-emerald-50 text-emerald-800"
                                 : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950"
@@ -2369,14 +2411,14 @@ export function FeedExperience() {
                             playAsmrSfx("click");
                             setShareModalPost(post);
                           }}
-                          className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-medium text-zinc-700 transition hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] active:scale-95 sm:min-h-[40px]"
+                          className="inline-flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full px-2.5 py-1.5 text-sm font-medium text-zinc-700 transition hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] active:scale-95 sm:min-h-[40px] sm:px-3"
                         >
                           <Share2
                             aria-hidden="true"
                             className="h-5 w-5"
                             strokeWidth={1.5}
                           />
-                          <span>Share</span>
+                          <span className="hidden sm:inline">Share</span>
                         </button>
                       </div>
 
@@ -2878,7 +2920,7 @@ export function FeedExperience() {
                 mode="popLayout"
               >
                 <motion.div
-                  key={activeStory.id}
+                  key={activeGroup.authorKey}
                   custom={storySlideDirection}
                   variants={
                     prefersReducedMotion
