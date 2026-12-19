@@ -3921,6 +3921,7 @@ export async function listMusicTwinsForViewer(
       topArtists: candidateCard.topArtists,
       sharedArtists: compat?.sharedArtists,
       sharedVibes: compat?.sharedVibes,
+      sharedTrackTitles: compat?.sharedTrackTitles,
     };
   });
 

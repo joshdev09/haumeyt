@@ -2,7 +2,7 @@ import { connection, NextRequest, NextResponse } from "next/server";
 import {
   isSpotifyTrackUrl,
   resolveSpotifyTrackLink,
-  searchItunesTracks,
+  searchTracksCatalog,
 } from "@/lib/musicSearch";
 
 export async function GET(request: NextRequest) {
@@ -14,7 +14,7 @@ export async function GET(request: NextRequest) {
   if (query.length < 2) {
     return NextResponse.json({
       ok: true,
-      source: "itunes",
+      source: "catalog",
       results: [],
     });
   }
@@ -30,12 +30,12 @@ export async function GET(request: NextRequest) {
     const isSpotifyLink = isSpotifyTrackUrl(query);
     const results = isSpotifyLink
       ? await resolveSpotifyTrackLink(query)
-      : await searchItunesTracks(query, 10);
+      : await searchTracksCatalog(query, 12);
 
     return NextResponse.json(
       {
         ok: true,
-        source: isSpotifyLink ? "spotify-oembed" : "itunes",
+        source: isSpotifyLink ? "spotify" : "catalog",
         results,
       },
       {

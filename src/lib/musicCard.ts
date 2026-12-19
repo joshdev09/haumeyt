@@ -179,9 +179,6 @@ function normalizeTrackFields(
 
 export function isMusicCardSetupComplete(profile: UserProfile | null): boolean {
   if (!profile?.musicCard) return false;
-  if (sanitizeLastfmUsername(profile.musicCard.lastfmUsername)) {
-    return true;
-  }
   const hasTopTrack = Boolean(profile.musicCard.topTrack?.title?.trim());
   const favoriteCount = Array.isArray(profile.musicCard.favoriteTracks)
     ? profile.musicCard.favoriteTracks.filter((t) => t?.title?.trim()).length

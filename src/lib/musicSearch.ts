@@ -21,6 +21,25 @@ interface ItunesSearchResponse {
   results?: ItunesTrackItem[];
 }
 
+interface DeezerTrackItem {
+  id?: number;
+  title?: string;
+  duration?: number;
+  preview?: string;
+  artist?: {
+    name?: string;
+  };
+  album?: {
+    title?: string;
+    cover_medium?: string;
+    cover_big?: string;
+  };
+}
+
+interface DeezerSearchResponse {
+  data?: DeezerTrackItem[];
+}
+
 interface SpotifyOEmbedResponse {
   title?: string;
   thumbnail_url?: string;
@@ -34,9 +53,34 @@ export function isSpotifyTrackUrl(input: string): boolean {
   return SPOTIFY_TRACK_URL_REGEX.test(input.trim());
 }
 
+function decodeHtmlEntities(raw: string): string {
+  return raw
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) ? String.fromCharCode(code) : "";
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) ? String.fromCharCode(code) : "";
+    })
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+}
+
 function formatDurationMs(ms?: number): string {
   if (!ms || !Number.isFinite(ms) || ms <= 0) return "3:30";
   const totalSeconds = Math.round(ms / 1000);
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}:${String(seconds).padStart(2, "0")}`;
+}
+
+function formatDurationSec(sec?: number): string {
+  if (!sec || !Number.isFinite(sec) || sec <= 0) return "3:30";
+  const totalSeconds = Math.round(sec);
   const minutes = Math.floor(totalSeconds / 60);
   const seconds = totalSeconds % 60;
   return `${minutes}:${String(seconds).padStart(2, "0")}`;
@@ -56,6 +100,39 @@ function upgradeItunesArtwork(url?: string): string | undefined {
   return safe.replace(/\/\d+x\d+bb\./i, "/300x300bb.");
 }
 
+function normalizeMatchText(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function extractMetaContent(
+  html: string,
+  attrName: "property" | "name",
+  attrValue: string
+): string | undefined {
+  const escaped = attrValue.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const patterns = [
+    new RegExp(
+      `<meta[^>]+${attrName}=["']${escaped}["'][^>]+content=["']([^"']+)["']`,
+      "i"
+    ),
+    new RegExp(
+      `<meta[^>]+content=["']([^"']+)["'][^>]+${attrName}=["']${escaped}["']`,
+      "i"
+    ),
+  ];
+  for (const pattern of patterns) {
+    const match = html.match(pattern);
+    if (match?.[1]) {
+      return decodeHtmlEntities(match[1].trim());
+    }
+  }
+  return undefined;
+}
+
 export async function searchItunesTracks(
   query: string,
   limit = 10
@@ -69,14 +146,10 @@ export async function searchItunesTracks(
   const res = await fetch(url, {
     cache: "no-store",
     signal: AbortSignal.timeout(6000),
-    headers: {
-      Accept: "application/json",
-    },
+    headers: { Accept: "application/json" },
   });
 
-  if (!res.ok) {
-    return [];
-  }
+  if (!res.ok) return [];
 
   const data = (await res.json()) as ItunesSearchResponse;
   const items = Array.isArray(data.results) ? data.results : [];
@@ -88,7 +161,7 @@ export async function searchItunesTracks(
     const artist = item.artistName?.trim().slice(0, 80);
     if (!title || !artist) continue;
 
-    const dedupeKey = `${title.toLowerCase()}::${artist.toLowerCase()}`;
+    const dedupeKey = `${normalizeMatchText(title)}::${normalizeMatchText(artist)}`;
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
 
@@ -112,6 +185,104 @@ export async function searchItunesTracks(
   return results;
 }
 
+export async function searchDeezerTracks(
+  query: string,
+  limit = 10
+): Promise<MusicSearchResult[]> {
+  const trimmed = query.trim();
+  if (trimmed.length < 2) return [];
+
+  const clampedLimit = Math.min(20, Math.max(1, limit));
+  const url = `https://api.deezer.com/search?q=${encodeURIComponent(trimmed)}&limit=${clampedLimit}`;
+
+  const res = await fetch(url, {
+    cache: "no-store",
+    signal: AbortSignal.timeout(6000),
+    headers: { Accept: "application/json" },
+  });
+
+  if (!res.ok) return [];
+
+  const data = (await res.json()) as DeezerSearchResponse;
+  const items = Array.isArray(data.data) ? data.data : [];
+  const results: MusicSearchResult[] = [];
+  const seen = new Set<string>();
+
+  for (const item of items) {
+    const title = item.title?.trim().slice(0, 80);
+    const artist = item.artist?.name?.trim().slice(0, 80);
+    if (!title || !artist) continue;
+
+    const dedupeKey = `${normalizeMatchText(title)}::${normalizeMatchText(artist)}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    const id = item.id
+      ? `dz-${item.id}`
+      : `dz-${results.length + 1}-${title.slice(0, 8).replace(/[^a-z0-9]/gi, "")}`;
+
+    results.push({
+      id,
+      title,
+      artist,
+      duration: formatDurationSec(item.duration),
+      albumColor: pickGradientForString(`${title}-${artist}`),
+      artworkUrl: sanitizeHttpsUrl(
+        item.album?.cover_medium ?? item.album?.cover_big
+      ),
+      previewUrl: sanitizeHttpsUrl(item.preview),
+      albumName: item.album?.title?.trim().slice(0, 80) || undefined,
+    });
+  }
+
+  return results;
+}
+
+export async function searchTracksCatalog(
+  query: string,
+  limit = 12
+): Promise<MusicSearchResult[]> {
+  const trimmed = query.trim();
+  if (trimmed.length < 2) return [];
+
+  const [itunesRes, deezerRes] = await Promise.allSettled([
+    searchItunesTracks(trimmed, 10),
+    searchDeezerTracks(trimmed, 10),
+  ]);
+
+  const itunesList = itunesRes.status === "fulfilled" ? itunesRes.value : [];
+  const deezerList = deezerRes.status === "fulfilled" ? deezerRes.value : [];
+
+  const merged: MusicSearchResult[] = [];
+  const indexByKey = new Map<string, number>();
+
+  const pushOrUpgrade = (item: MusicSearchResult) => {
+    const key = `${normalizeMatchText(item.title)}::${normalizeMatchText(item.artist)}`;
+    const existingIdx = indexByKey.get(key);
+    if (existingIdx !== undefined) {
+      const existing = merged[existingIdx];
+      merged[existingIdx] = {
+        ...existing,
+        artworkUrl: existing.artworkUrl ?? item.artworkUrl,
+        previewUrl: existing.previewUrl ?? item.previewUrl,
+        genre: existing.genre ?? item.genre,
+      };
+      return;
+    }
+    indexByKey.set(key, merged.length);
+    merged.push(item);
+  };
+
+  // Interleave iTunes (great OPM) and Deezer (huge indie/underground/global catalog).
+  const maxLen = Math.max(itunesList.length, deezerList.length);
+  for (let i = 0; i < maxLen; i += 1) {
+    if (itunesList[i]) pushOrUpgrade(itunesList[i]);
+    if (deezerList[i]) pushOrUpgrade(deezerList[i]);
+  }
+
+  return merged.slice(0, limit);
+}
+
 export async function resolveSpotifyTrackLink(
   rawUrl: string
 ): Promise<MusicSearchResult[]> {
@@ -122,52 +293,129 @@ export async function resolveSpotifyTrackLink(
   const cleanUrl = `https://open.spotify.com/track/${trackId}`;
   const oembedUrl = `https://open.spotify.com/oembed?url=${encodeURIComponent(cleanUrl)}`;
 
-  const res = await fetch(oembedUrl, {
-    cache: "no-store",
-    signal: AbortSignal.timeout(6000),
-    headers: { Accept: "application/json" },
-  });
+  const [pageRes, oembedRes] = await Promise.allSettled([
+    fetch(cleanUrl, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(6000),
+      headers: {
+        Accept: "text/html,application/xhtml+xml",
+        "Accept-Language": "en-US,en;q=0.9",
+      },
+    }),
+    fetch(oembedUrl, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(6000),
+      headers: { Accept: "application/json" },
+    }),
+  ]);
 
-  if (!res.ok) {
-    return [];
+  let oembedTitle = "";
+  let oembedThumb: string | undefined;
+  if (oembedRes.status === "fulfilled" && oembedRes.value.ok) {
+    const data = (await oembedRes.value.json()) as SpotifyOEmbedResponse;
+    oembedTitle = data.title?.trim() ?? "";
+    oembedThumb = sanitizeHttpsUrl(data.thumbnail_url);
   }
 
-  const data = (await res.json()) as SpotifyOEmbedResponse;
-  const oembedTitle = data.title?.trim() ?? "";
-  const thumbnailUrl = sanitizeHttpsUrl(data.thumbnail_url);
+  let title = oembedTitle;
+  let artist = "";
+  let artworkUrl = oembedThumb;
+  let previewUrl: string | undefined;
+  let duration = "3:30";
 
-  if (!oembedTitle) {
-    return [];
-  }
-
-  const normalizedQuery = oembedTitle.replace(/\s*[-–—·•]\s*/g, " ");
-  const matches = await searchItunesTracks(normalizedQuery, 5);
-
-  if (matches.length > 0) {
-    return matches.map((item, idx) =>
-      idx === 0
-        ? {
-            ...item,
-            artworkUrl: item.artworkUrl ?? thumbnailUrl,
-            spotifyUrl: cleanUrl,
-          }
-        : item
+  if (pageRes.status === "fulfilled" && pageRes.value.ok) {
+    const html = await pageRes.value.text();
+    const ogTitle = extractMetaContent(html, "property", "og:title");
+    const ogDesc = extractMetaContent(html, "property", "og:description");
+    const ogImage = extractMetaContent(html, "property", "og:image");
+    const ogAudio = extractMetaContent(html, "property", "og:audio");
+    const musicianDesc = extractMetaContent(
+      html,
+      "name",
+      "music:musician_description"
     );
+    const musicDuration = extractMetaContent(html, "name", "music:duration");
+
+    if (ogTitle) title = ogTitle;
+    if (musicianDesc) {
+      artist = musicianDesc;
+    } else if (ogDesc) {
+      artist = ogDesc.split(/\s+·\s+/)[0]?.trim() ?? "";
+    } else {
+      const titleMatch = html.match(/<title>([^<]+)<\/title>/i);
+      const parsedTitle = titleMatch?.[1]
+        ? decodeHtmlEntities(titleMatch[1]).match(/by\s+(.+?)\s*\|\s*Spotify/i)
+        : null;
+      if (parsedTitle?.[1]) {
+        artist = parsedTitle[1].trim();
+      }
+    }
+
+    if (ogImage) {
+      artworkUrl = sanitizeHttpsUrl(ogImage) ?? artworkUrl;
+    }
+    if (ogAudio) {
+      previewUrl = sanitizeHttpsUrl(ogAudio);
+    }
+    if (musicDuration) {
+      const sec = Number.parseInt(musicDuration, 10);
+      if (Number.isFinite(sec) && sec > 0) {
+        duration = formatDurationSec(sec);
+      }
+    }
   }
 
-  const parts = oembedTitle.split(/\s+[-–—·•]\s+/);
-  const title = (parts[0] ?? oembedTitle).trim().slice(0, 80);
-  const artist =
-    parts.slice(1).join(" - ").trim().slice(0, 80) || "Spotify Track";
+  if (!title) return [];
+
+  const cleanTitle = title.slice(0, 80);
+  const cleanArtist = (artist || "Spotify Track").slice(0, 80);
+
+  // Only look up fallback preview/genre when Spotify didn't provide og:audio,
+  // and ONLY accept a strict title + artist match so unrelated tracks never leak in.
+  let genre: string | undefined;
+  if (!previewUrl && artist) {
+    const candidates = await searchTracksCatalog(`${cleanTitle} ${cleanArtist}`, 6);
+    const targetTitleNorm = normalizeMatchText(cleanTitle);
+    const artistTokens = cleanArtist
+      .split(/[,&]|(?:\band\b)|(?:\bfeat\.?\b)|(?:\bft\.?\b)/i)
+      .map((part) => normalizeMatchText(part))
+      .filter((part) => part.length >= 2);
+
+    const exact = candidates.find((cand) => {
+      const candTitle = normalizeMatchText(cand.title);
+      const candArtist = normalizeMatchText(cand.artist);
+      const titleOk =
+        candTitle === targetTitleNorm ||
+        candTitle.includes(targetTitleNorm) ||
+        targetTitleNorm.includes(candTitle);
+      const artistOk = artistTokens.some(
+        (tok) => candArtist.includes(tok) || tok.includes(candArtist)
+      );
+      return titleOk && artistOk;
+    });
+
+    if (exact) {
+      previewUrl = exact.previewUrl;
+      genre = exact.genre;
+      if (duration === "3:30" && exact.duration) {
+        duration = exact.duration;
+      }
+      if (!artworkUrl && exact.artworkUrl) {
+        artworkUrl = exact.artworkUrl;
+      }
+    }
+  }
 
   return [
     {
       id: `sp-${trackId}`,
-      title,
-      artist,
-      duration: "3:30",
-      albumColor: pickGradientForString(`${title}-${artist}`),
-      artworkUrl: thumbnailUrl,
+      title: cleanTitle,
+      artist: cleanArtist,
+      duration,
+      albumColor: pickGradientForString(`${cleanTitle}-${cleanArtist}`),
+      artworkUrl,
+      previewUrl,
+      genre,
       spotifyUrl: cleanUrl,
     },
   ];

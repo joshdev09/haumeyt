@@ -105,6 +105,7 @@ export interface MusicTwinProfile {
   topArtists?: string[];
   sharedArtists?: string[];
   sharedVibes?: string[];
+  sharedTrackTitles?: string[];
 }
 
 export type ChatAttachmentType =
