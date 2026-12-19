@@ -49,6 +49,7 @@ import {
   cn,
   getStoredProfile,
   playAsmrSfx,
+  saveStoredProfile,
   subscribeStoredProfile,
 } from "@/lib/utils";
 import type { TapIdStudent } from "@/types";
@@ -234,6 +235,9 @@ export function TapIdExperience() {
   const [nfcNoticeDismissed, setNfcNoticeDismissed] = useState(false);
   const [nfcRuntimeException, setNfcRuntimeException] =
     useState<NfcExceptionState | null>(null);
+  const [lookingUpTag, setLookingUpTag] = useState(false);
+  const [linkingTag, setLinkingTag] = useState(false);
+  const [linkTagError, setLinkTagError] = useState<string | null>(null);
 
   // Camera ID scanner state
   const [cameraFacing, setCameraFacing] = useState<"environment" | "user">(
@@ -516,31 +520,89 @@ export function TapIdExperience() {
         reader.removeEventListener?.("readingerror", onReadingError);
       };
 
-      const onReading = (event: WebNdefReadingEvent) => {
+      const onReading = async (event: WebNdefReadingEvent) => {
         cleanupListeners();
         abortControllerRef.current = null;
 
         const textPayload = decodeNdefText(event.message?.records ?? []);
         const serial = event.serialNumber?.trim() ?? "";
-        const matched = matchStudentFromNfc(textPayload, serial);
+        setLinkTagError(null);
+        setLookingUpTag(true);
 
-        playAsmrSfx("congrats");
-
-        if (matched) {
-          setNfcSerialNote(
-            serial ? `NFC Serial ${serial}` : "Phone NFC Tag Verified"
+        try {
+          const res = await fetch(
+            `/api/tap-id?serial=${encodeURIComponent(serial)}&payload=${encodeURIComponent(textPayload)}`,
+            { cache: "no-store" }
           );
-          setScannedStudent(matched);
-          setScannedRawTag(null);
-        } else {
-          setNfcSerialNote(null);
-          setScannedStudent(null);
-          setScannedRawTag({
-            serialNumber: serial || "Unknown serial",
-            payloadText: textPayload || null,
-          });
+          if (res.ok) {
+            const data = (await res.json()) as {
+              ok?: boolean;
+              student?: TapIdStudent | null;
+              isOwnProfile?: boolean;
+              connected?: boolean;
+            };
+            playAsmrSfx("congrats");
+            if (data.ok && data.student) {
+              setNfcSerialNote(
+                data.isOwnProfile
+                  ? "Your Verified HAU ID"
+                  : serial
+                    ? `NFC Serial ${serial}`
+                    : "Phone NFC Tag Verified"
+              );
+              setScannedStudent(data.student);
+              setScannedRawTag(null);
+              if (data.connected) {
+                const matchedId = data.student.id;
+                setConnectedMap((prev) => ({ ...prev, [matchedId]: true }));
+              }
+            } else {
+              setNfcSerialNote(null);
+              setScannedStudent(null);
+              setScannedRawTag({
+                serialNumber: serial || "Unknown serial",
+                payloadText: textPayload || null,
+              });
+            }
+          } else {
+            const matched = matchStudentFromNfc(textPayload, serial);
+            playAsmrSfx("congrats");
+            if (matched) {
+              setNfcSerialNote(
+                serial ? `NFC Serial ${serial}` : "Phone NFC Tag Verified"
+              );
+              setScannedStudent(matched);
+              setScannedRawTag(null);
+            } else {
+              setNfcSerialNote(null);
+              setScannedStudent(null);
+              setScannedRawTag({
+                serialNumber: serial || "Unknown serial",
+                payloadText: textPayload || null,
+              });
+            }
+          }
+        } catch {
+          const matched = matchStudentFromNfc(textPayload, serial);
+          playAsmrSfx("congrats");
+          if (matched) {
+            setNfcSerialNote(
+              serial ? `NFC Serial ${serial}` : "Phone NFC Tag Verified"
+            );
+            setScannedStudent(matched);
+            setScannedRawTag(null);
+          } else {
+            setNfcSerialNote(null);
+            setScannedStudent(null);
+            setScannedRawTag({
+              serialNumber: serial || "Unknown serial",
+              payloadText: textPayload || null,
+            });
+          }
+        } finally {
+          setLookingUpTag(false);
+          setScanState("scanned");
         }
-        setScanState("scanned");
       };
 
       const onReadingError = () => {
@@ -655,6 +717,46 @@ export function TapIdExperience() {
     setCameraRetryNonce((prev) => prev + 1);
   }
 
+  async function handleLinkCurrentTagToMyProfile() {
+    const serial = scannedRawTag?.serialNumber?.trim();
+    if (!serial || serial === "Unknown serial" || linkingTag) return;
+
+    playAsmrSfx("tap");
+    setLinkingTag(true);
+    setLinkTagError(null);
+
+    try {
+      const res = await fetch("/api/tap-id", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ serialNumber: serial }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        profile?: typeof currentUser;
+        student?: TapIdStudent;
+        error?: string;
+      };
+      if (!res.ok || !data.ok || !data.profile || !data.student) {
+        setLinkTagError(
+          data.error ?? "Could not link this HAU ID right now."
+        );
+        return;
+      }
+
+      saveStoredProfile(data.profile);
+      playAsmrSfx("congrats");
+      setNfcSerialNote("Your Verified HAU ID");
+      setScannedStudent(data.student);
+      setScannedRawTag(null);
+      setLinkTagError(null);
+    } catch {
+      setLinkTagError("Network error while linking your HAU ID. Please try again.");
+    } finally {
+      setLinkingTag(false);
+    }
+  }
+
   function handleResetScanner() {
     playAsmrSfx("click");
     abortControllerRef.current?.abort();
@@ -667,6 +769,8 @@ export function TapIdExperience() {
     setCameraProgress("");
     setMusicTwinOpen(false);
     setNfcSerialNote(null);
+    setLinkTagError(null);
+    setLookingUpTag(false);
     if (scannerMode === "camera") {
       setCameraStatus("starting");
       setCameraRetryNonce((prev) => prev + 1);
@@ -675,10 +779,37 @@ export function TapIdExperience() {
 
   function handleToggleConnect(targetId: string) {
     playAsmrSfx("select");
+    const targetStudent =
+      activeStudent && activeStudent.id === targetId ? activeStudent : null;
+    const prevConnected = Boolean(connectedMap[targetId]);
+    const nextConnected = !prevConnected;
+
     setConnectedMap((prev) => ({
       ...prev,
-      [targetId]: !prev[targetId],
+      [targetId]: nextConnected,
     }));
+
+    if (targetStudent?.email && !targetStudent.isOwnProfile) {
+      void fetch("/api/profile/follow", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ targetEmail: targetStudent.email }),
+      })
+        .then(async (res) => {
+          if (!res.ok) {
+            setConnectedMap((prev) => ({
+              ...prev,
+              [targetId]: prevConnected,
+            }));
+          }
+        })
+        .catch(() => {
+          setConnectedMap((prev) => ({
+            ...prev,
+            [targetId]: prevConnected,
+          }));
+        });
+    }
   }
 
   function handleToggleMusicTwin() {
@@ -707,6 +838,8 @@ export function TapIdExperience() {
     ? Boolean(connectedMap[activeConnectKey])
     : false;
   const userTag = currentUser.rfidTagId || "HAU-2026-0418";
+  const isUserTagUnlinked =
+    !currentUser.rfidTagId || currentUser.rfidTagId === "HAU-2026-0418";
 
   const showResultCard =
     (scannerMode === "nfc" && scanState === "scanned") ||
@@ -743,7 +876,7 @@ export function TapIdExperience() {
           <div className="leading-tight">
             <p className="text-xs font-medium text-zinc-700">Your Active Tag</p>
             <p className="mt-0.5 text-sm font-semibold whitespace-nowrap text-zinc-950 tabular-nums">
-              {userTag}
+              {isUserTagUnlinked ? "Tap your ID to link" : userTag}
             </p>
           </div>
         </div>
@@ -1057,16 +1190,20 @@ export function TapIdExperience() {
                       id="tap-nfc-scanner-heading"
                       className="text-xl font-bold tracking-tight text-zinc-950"
                     >
-                      {scanState === "scanning"
-                        ? "Hold HAU ID near your phone"
-                        : "Tap HAU Student ID"}
+                      {lookingUpTag
+                        ? "Checking HAU profile..."
+                        : scanState === "scanning"
+                          ? "Hold HAU ID near your phone"
+                          : "Tap HAU Student ID"}
                     </h2>
                     <p className="mx-auto mt-2 max-w-sm text-sm leading-relaxed text-zinc-700">
                       {!env.nfcSupported
                         ? "Web NFC is unavailable on this browser. Switch to Camera ID Scan to verify an official HAU Student ID."
-                        : scanState === "scanning"
-                          ? "Keep the physical HAU student ID card steady against the back of your device."
-                          : "Start the reader and tap a physical HAU student ID card on the back of your phone."}
+                        : lookingUpTag
+                          ? "Looking up the linked Angelite profile for this ID."
+                          : scanState === "scanning"
+                            ? "Keep the physical HAU student ID card steady against the back of your device."
+                            : "Start the reader and tap a physical HAU student ID card on the back of your phone."}
                     </p>
                   </div>
 
@@ -1514,40 +1651,58 @@ export function TapIdExperience() {
                     </p>
                   </div>
 
-                  {/* Primary Actions: Connect & Music Twin */}
+                  {/* Primary Actions: Open Profile / Connect & Music Twin */}
                   <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <button
-                      type="button"
-                      aria-pressed={isConnected}
-                      onClick={() => handleToggleConnect(activeConnectKey)}
-                      className={cn(
-                        "inline-flex min-h-[48px] cursor-pointer items-center justify-center gap-2 rounded-2xl px-4 text-sm font-semibold transition",
-                        focusRingClasses,
-                        isConnected
-                          ? "border border-emerald-300 bg-emerald-50 text-emerald-900"
-                          : "bg-[#7B1113] text-white hover:bg-[#5E0D0F]"
-                      )}
-                    >
-                      {isConnected ? (
-                        <>
-                          <Check
-                            className="h-4 w-4"
-                            strokeWidth={1.5}
-                            aria-hidden="true"
-                          />
-                          <span>Connected</span>
-                        </>
-                      ) : (
-                        <>
-                          <UserPlus
-                            className="h-4 w-4"
-                            strokeWidth={1.5}
-                            aria-hidden="true"
-                          />
-                          <span>Connect</span>
-                        </>
-                      )}
-                    </button>
+                    {activeStudent.isOwnProfile ? (
+                      <Link
+                        href="/profile"
+                        onClick={() => playAsmrSfx("click")}
+                        className={cn(
+                          "inline-flex min-h-[48px] cursor-pointer items-center justify-center gap-2 rounded-2xl bg-[#7B1113] px-4 text-sm font-semibold text-white transition hover:bg-[#5E0D0F]",
+                          focusRingClasses
+                        )}
+                      >
+                        <BadgeCheck
+                          className="h-4 w-4"
+                          strokeWidth={1.5}
+                          aria-hidden="true"
+                        />
+                        <span>Open My Profile</span>
+                      </Link>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-pressed={isConnected}
+                        onClick={() => handleToggleConnect(activeConnectKey)}
+                        className={cn(
+                          "inline-flex min-h-[48px] cursor-pointer items-center justify-center gap-2 rounded-2xl px-4 text-sm font-semibold transition",
+                          focusRingClasses,
+                          isConnected
+                            ? "border border-emerald-300 bg-emerald-50 text-emerald-900"
+                            : "bg-[#7B1113] text-white hover:bg-[#5E0D0F]"
+                        )}
+                      >
+                        {isConnected ? (
+                          <>
+                            <Check
+                              className="h-4 w-4"
+                              strokeWidth={1.5}
+                              aria-hidden="true"
+                            />
+                            <span>Connected</span>
+                          </>
+                        ) : (
+                          <>
+                            <UserPlus
+                              className="h-4 w-4"
+                              strokeWidth={1.5}
+                              aria-hidden="true"
+                            />
+                            <span>Connect</span>
+                          </>
+                        )}
+                      </button>
+                    )}
 
                     <button
                       type="button"
@@ -1610,7 +1765,9 @@ export function TapIdExperience() {
                                   Music Twin Score
                                 </p>
                                 <p className="text-lg font-bold text-white tabular-nums">
-                                  {activeStudent.musicMatchPercent}% Match
+                                  {activeStudent.musicMatchPercent > 0
+                                    ? `${activeStudent.musicMatchPercent}% Match`
+                                    : "Set up Music Card"}
                                 </p>
                               </div>
                             </div>
@@ -1621,28 +1778,30 @@ export function TapIdExperience() {
                             </span>
                           </div>
 
-                          <div
-                            role="progressbar"
-                            aria-valuenow={activeStudent.musicMatchPercent}
-                            aria-valuemin={0}
-                            aria-valuemax={100}
-                            aria-label="Music Twin compatibility"
-                            className="mt-4 h-2 w-full overflow-hidden rounded-full bg-white/15"
-                          >
-                            <motion.div
-                              initial={
-                                prefersReducedMotion ? false : { width: 0 }
-                              }
-                              animate={{
-                                width: `${activeStudent.musicMatchPercent}%`,
-                              }}
-                              transition={{
-                                duration: prefersReducedMotion ? 0 : 0.5,
-                                ease: [0.22, 1, 0.36, 1],
-                              }}
-                              className="h-full rounded-full bg-amber-300"
-                            />
-                          </div>
+                          {activeStudent.musicMatchPercent > 0 && (
+                            <div
+                              role="progressbar"
+                              aria-valuenow={activeStudent.musicMatchPercent}
+                              aria-valuemin={0}
+                              aria-valuemax={100}
+                              aria-label="Music Twin compatibility"
+                              className="mt-4 h-2 w-full overflow-hidden rounded-full bg-white/15"
+                            >
+                              <motion.div
+                                initial={
+                                  prefersReducedMotion ? false : { width: 0 }
+                                }
+                                animate={{
+                                  width: `${activeStudent.musicMatchPercent}%`,
+                                }}
+                                transition={{
+                                  duration: prefersReducedMotion ? 0 : 0.5,
+                                  ease: [0.22, 1, 0.36, 1],
+                                }}
+                                className="h-full rounded-full bg-amber-300"
+                              />
+                            </div>
+                          )}
 
                           <div className="mt-4 space-y-3">
                             <div>
@@ -1715,21 +1874,23 @@ export function TapIdExperience() {
 
                   {/* Bottom Actions */}
                   <div className="mt-7 flex flex-col gap-3 border-t border-zinc-200 pt-6 sm:flex-row">
-                    <Link
-                      href="/messages"
-                      onClick={() => playAsmrSfx("click")}
-                      className={cn(
-                        "inline-flex min-h-[48px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-2xl border border-zinc-300 bg-white px-4 text-sm font-semibold text-zinc-900 transition hover:bg-zinc-50",
-                        focusRingClasses
-                      )}
-                    >
-                      <MessageCircle
-                        className="h-4 w-4"
-                        strokeWidth={1.5}
-                        aria-hidden="true"
-                      />
-                      <span>Message {activeStudent.firstName}</span>
-                    </Link>
+                    {!activeStudent.isOwnProfile && (
+                      <Link
+                        href="/messages"
+                        onClick={() => playAsmrSfx("click")}
+                        className={cn(
+                          "inline-flex min-h-[48px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-2xl border border-zinc-300 bg-white px-4 text-sm font-semibold text-zinc-900 transition hover:bg-zinc-50",
+                          focusRingClasses
+                        )}
+                      >
+                        <MessageCircle
+                          className="h-4 w-4"
+                          strokeWidth={1.5}
+                          aria-hidden="true"
+                        />
+                        <span>Message {activeStudent.firstName}</span>
+                      </Link>
+                    )}
 
                     <button
                       type="button"
@@ -1927,8 +2088,9 @@ export function TapIdExperience() {
                 </h2>
 
                 <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-zinc-700">
-                  Your phone read this NFC tag, though it isn&apos;t linked to a
-                  registered Angelite profile yet.
+                  This HAU ID tag isn&apos;t linked to an Angelite profile yet.
+                  If this is your physical HAU Student ID, link it once so
+                  tapping it opens your profile card.
                 </p>
 
                 <dl className="mx-auto mt-6 max-w-md space-y-3 rounded-2xl border border-zinc-200 bg-zinc-50 p-4 text-left">
@@ -1952,38 +2114,85 @@ export function TapIdExperience() {
                   )}
                 </dl>
 
-                <div className="mt-7 flex flex-col justify-center gap-3 sm:flex-row">
-                  <button
-                    type="button"
-                    onClick={handleResetScanner}
-                    className={cn(
-                      "inline-flex min-h-[48px] cursor-pointer items-center justify-center gap-2 rounded-full bg-[#7B1113] px-7 text-sm font-semibold text-white transition hover:bg-[#5E0D0F]",
-                      focusRingClasses
-                    )}
+                {linkTagError && (
+                  <p
+                    role="alert"
+                    className="mx-auto mt-4 max-w-md rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-900"
                   >
-                    <RotateCcw
-                      className="h-4 w-4"
-                      strokeWidth={1.5}
-                      aria-hidden="true"
-                    />
-                    <span>Scan Another</span>
-                  </button>
+                    {linkTagError}
+                  </p>
+                )}
 
-                  <button
-                    type="button"
-                    onClick={handleSwitchToCamera}
-                    className={cn(
-                      "inline-flex min-h-[48px] cursor-pointer items-center justify-center gap-2 rounded-full border border-zinc-300 bg-white px-7 text-sm font-semibold text-zinc-900 transition hover:bg-zinc-50",
-                      focusRingClasses
+                <div className="mx-auto mt-7 flex max-w-md flex-col gap-3">
+                  {scannedRawTag?.serialNumber &&
+                    scannedRawTag.serialNumber !== "Unknown serial" && (
+                      <button
+                        type="button"
+                        disabled={linkingTag}
+                        onClick={() => void handleLinkCurrentTagToMyProfile()}
+                        className={cn(
+                          "inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-[#7B1113] px-7 text-sm font-semibold text-white transition hover:bg-[#5E0D0F] disabled:opacity-70",
+                          focusRingClasses
+                        )}
+                      >
+                        {linkingTag ? (
+                          <Loader2
+                            className="h-4 w-4 animate-spin"
+                            strokeWidth={1.75}
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <BadgeCheck
+                            className="h-4 w-4"
+                            strokeWidth={1.5}
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span>
+                          {linkingTag
+                            ? "Linking ID..."
+                            : isUserTagUnlinked
+                              ? "Link This ID to My Profile"
+                              : "Update My Linked ID"}
+                        </span>
+                      </button>
                     )}
-                  >
-                    <Camera
-                      className="h-4 w-4"
-                      strokeWidth={1.5}
-                      aria-hidden="true"
-                    />
-                    <span>Try Camera ID Scan</span>
-                  </button>
+
+                  <div className="flex flex-col justify-center gap-3 sm:flex-row">
+                    <button
+                      type="button"
+                      disabled={linkingTag}
+                      onClick={handleResetScanner}
+                      className={cn(
+                        "inline-flex min-h-[48px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-full border border-zinc-300 bg-white px-6 text-sm font-semibold text-zinc-900 transition hover:bg-zinc-50 disabled:opacity-60",
+                        focusRingClasses
+                      )}
+                    >
+                      <RotateCcw
+                        className="h-4 w-4"
+                        strokeWidth={1.5}
+                        aria-hidden="true"
+                      />
+                      <span>Scan Another</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={linkingTag}
+                      onClick={handleSwitchToCamera}
+                      className={cn(
+                        "inline-flex min-h-[48px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-full border border-zinc-300 bg-white px-6 text-sm font-semibold text-zinc-900 transition hover:bg-zinc-50 disabled:opacity-60",
+                        focusRingClasses
+                      )}
+                    >
+                      <Camera
+                        className="h-4 w-4"
+                        strokeWidth={1.5}
+                        aria-hidden="true"
+                      />
+                      <span>Try Camera ID Scan</span>
+                    </button>
+                  </div>
                 </div>
               </motion.section>
             )}

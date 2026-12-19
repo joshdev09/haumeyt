@@ -3931,3 +3931,331 @@ export async function listMusicTwinsForViewer(
 
   return { unlocked, viewerProfile, twins };
 }
+
+function normalizeRfidDisplay(raw: string): string {
+  return raw.trim().toLowerCase();
+}
+
+function normalizeRfidCompare(raw: string): string {
+  return raw.trim().toLowerCase().replace(/[\s:-]+/g, "");
+}
+
+function mapUserProfileToTapIdStudent(
+  candidate: UserProfile,
+  viewerProfile: UserProfile | null,
+  fallbackRfid?: string
+): TapIdStudent {
+  const isOwnProfile = Boolean(
+    viewerProfile &&
+      viewerProfile.email.trim().toLowerCase() ===
+        candidate.email.trim().toLowerCase()
+  );
+  const candidateCard = buildDefaultMusicCard(candidate);
+  const compat =
+    !isOwnProfile &&
+    viewerProfile &&
+    isMusicCardSetupComplete(viewerProfile) &&
+    isMusicCardSetupComplete(candidate)
+      ? computeMusicTwinCompatibility(
+          viewerProfile,
+          buildDefaultMusicCard(viewerProfile),
+          candidate,
+          candidateCard
+        )
+      : null;
+
+  const musicMatchPercent = isOwnProfile ? 100 : compat ? compat.matchPercent : 0;
+
+  const artistPool = [
+    candidateCard.topTrack.artist,
+    ...candidateCard.favoriteTracks.map((track) => track.artist),
+  ]
+    .map((artist) => artist.trim())
+    .filter(Boolean);
+  const uniqueArtists = Array.from(new Set(artistPool)).slice(0, 4);
+  const sharedArtists =
+    compat && compat.sharedArtists.length > 0
+      ? compat.sharedArtists
+      : uniqueArtists;
+
+  const sharedTrack =
+    compat?.sharedTrackTitles?.[0] ||
+    (candidateCard.topTrack.title.trim()
+      ? `${candidateCard.topTrack.title} - ${candidateCard.topTrack.artist}`
+      : "No track selected yet");
+
+  return {
+    id: candidate.id,
+    email: candidate.email,
+    isOwnProfile,
+    rfidCode: candidate.rfidTagId || fallbackRfid || "HAU-2026-0418",
+    firstName: candidate.firstName,
+    lastName: candidate.lastName,
+    handle: candidate.handle,
+    course: candidate.course,
+    college: candidate.college,
+    yearLevel: `${candidate.college} Student`,
+    avatarUrl: candidate.avatarUrl || "/images/accountant.svg",
+    bio: candidate.bio || "Verified Holy Angel University student.",
+    interests: candidate.interests ?? [],
+    musicMatchPercent,
+    musicProvider: candidate.connectedMusicProviders[0] ?? "spotify",
+    sharedArtists,
+    sharedTrack,
+    campusSpot: "Holy Angel University",
+    verifiedHau: candidate.verifiedHau,
+  };
+}
+
+export async function findProfileByNfcTag(input: {
+  serial?: string | null;
+  payload?: string | null;
+  viewerEmail?: string | null;
+}): Promise<{
+  student: TapIdStudent | null;
+  isOwnProfile: boolean;
+  connected: boolean;
+}> {
+  const rawSerial = input.serial ?? "";
+  const rawPayload = input.payload ?? "";
+  const serialCompare = normalizeRfidCompare(rawSerial);
+  const payloadLower = rawPayload.trim().toLowerCase();
+  const normalizedViewer = input.viewerEmail?.trim().toLowerCase() ?? null;
+
+  if (!serialCompare && !payloadLower) {
+    return { student: null, isOwnProfile: false, connected: false };
+  }
+
+  const PLACEHOLDER_COMPARE = "hau20260418";
+  const matchesProfile = (profile: UserProfile): boolean => {
+    const tagCompare = profile.rfidTagId
+      ? normalizeRfidCompare(profile.rfidTagId)
+      : "";
+    if (
+      serialCompare &&
+      tagCompare &&
+      tagCompare !== PLACEHOLDER_COMPARE &&
+      tagCompare === serialCompare
+    ) {
+      return true;
+    }
+    if (payloadLower) {
+      const handleLower = profile.handle.trim().toLowerCase();
+      const emailLower = profile.email.trim().toLowerCase();
+      const tagLower = profile.rfidTagId?.trim().toLowerCase() ?? "";
+      if (
+        (handleLower && payloadLower.includes(handleLower)) ||
+        (emailLower && payloadLower.includes(emailLower)) ||
+        (tagLower &&
+          tagCompare !== PLACEHOLDER_COMPARE &&
+          payloadLower.includes(tagLower))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const supabase = getSupabaseAdmin();
+
+  if (!supabase) {
+    const viewerProfile = normalizedViewer
+      ? fallbackProfiles.get(normalizedViewer) ?? null
+      : null;
+    const matched = Array.from(fallbackProfiles.values()).find(matchesProfile);
+    if (matched) {
+      const isOwnProfile = Boolean(
+        normalizedViewer && matched.email.toLowerCase() === normalizedViewer
+      );
+      const followingSet = normalizedViewer
+        ? fallbackFollows.get(normalizedViewer) ?? new Set<string>()
+        : new Set<string>();
+      const connected =
+        !isOwnProfile && followingSet.has(matched.email.toLowerCase());
+      return {
+        student: mapUserProfileToTapIdStudent(matched, viewerProfile, rawSerial),
+        isOwnProfile,
+        connected,
+      };
+    }
+
+    const fallbackNormalized = `${payloadLower} ${rawSerial.toLowerCase()}`.trim();
+    const seedMatch = SEED_TAP_STUDENTS.find(
+      (s) =>
+        fallbackNormalized.includes(s.rfidCode.toLowerCase()) ||
+        fallbackNormalized.includes(s.handle.toLowerCase()) ||
+        fallbackNormalized.includes(s.firstName.toLowerCase())
+    );
+    return {
+      student: seedMatch ?? null,
+      isOwnProfile: false,
+      connected: false,
+    };
+  }
+
+  const [viewerRowRes, candidatesRes] = await Promise.all([
+    normalizedViewer
+      ? supabase
+          .from("profiles")
+          .select("*")
+          .eq("email", normalizedViewer)
+          .maybeSingle<ProfileRow>()
+      : Promise.resolve({ data: null as ProfileRow | null, error: null }),
+    supabase
+      .from("profiles")
+      .select("*")
+      .limit(200)
+      .returns<ProfileRow[]>(),
+  ]);
+
+  const viewerProfile = viewerRowRes.data
+    ? mapProfileRow(viewerRowRes.data)
+    : null;
+  const candidateProfiles = (candidatesRes.data ?? []).map(mapProfileRow);
+  const matched = candidateProfiles.find(matchesProfile);
+
+  if (matched) {
+    const isOwnProfile = Boolean(
+      normalizedViewer && matched.email.toLowerCase() === normalizedViewer
+    );
+    let connected = false;
+    if (!isOwnProfile && normalizedViewer) {
+      const { data: followRow } = await supabase
+        .from("profile_follows")
+        .select("following_email")
+        .eq("follower_email", normalizedViewer)
+        .eq("following_email", matched.email.toLowerCase())
+        .maybeSingle<{ following_email: string }>();
+      connected = Boolean(followRow);
+    }
+    return {
+      student: mapUserProfileToTapIdStudent(matched, viewerProfile, rawSerial),
+      isOwnProfile,
+      connected,
+    };
+  }
+
+  const fallbackNormalized = `${payloadLower} ${rawSerial.toLowerCase()}`.trim();
+  const seedMatch = SEED_TAP_STUDENTS.find(
+    (s) =>
+      fallbackNormalized.includes(s.rfidCode.toLowerCase()) ||
+      fallbackNormalized.includes(s.handle.toLowerCase()) ||
+      fallbackNormalized.includes(s.firstName.toLowerCase())
+  );
+  return {
+    student: seedMatch ?? null,
+    isOwnProfile: false,
+    connected: false,
+  };
+}
+
+export async function linkRfidTagToProfile(
+  viewerEmail: string,
+  rawSerial: string
+): Promise<
+  | { ok: true; profile: UserProfile; student: TapIdStudent }
+  | { ok: false; status: number; error: string }
+> {
+  const normalizedViewer = viewerEmail.trim().toLowerCase();
+  const serial = normalizeRfidDisplay(rawSerial);
+  const serialCompare = normalizeRfidCompare(rawSerial);
+
+  if (
+    !serialCompare ||
+    serialCompare.length < 4 ||
+    serial.length > 64 ||
+    serial === "unknown serial"
+  ) {
+    return {
+      ok: false,
+      status: 400,
+      error: "Invalid NFC tag serial number.",
+    };
+  }
+
+  const existingProfile = await ensureProfileExists(normalizedViewer);
+  const supabase = getSupabaseAdmin();
+
+  if (!supabase) {
+    const conflict = Array.from(fallbackProfiles.values()).find(
+      (profile) =>
+        profile.email.toLowerCase() !== normalizedViewer &&
+        Boolean(profile.rfidTagId) &&
+        normalizeRfidCompare(profile.rfidTagId ?? "") === serialCompare
+    );
+    if (conflict) {
+      return {
+        ok: false,
+        status: 409,
+        error: "This HAU ID tag is already linked to another Angelite profile.",
+      };
+    }
+    const updated: UserProfile = {
+      ...existingProfile,
+      rfidTagId: serial,
+    };
+    fallbackProfiles.set(normalizedViewer, updated);
+    cacheProfile(updated);
+    return {
+      ok: true,
+      profile: updated,
+      student: mapUserProfileToTapIdStudent(updated, updated, serial),
+    };
+  }
+
+  const { data: tagRows, error: tagCheckError } = await supabase
+    .from("profiles")
+    .select("email, rfid_tag_id")
+    .not("rfid_tag_id", "is", null)
+    .limit(500)
+    .returns<Array<{ email: string; rfid_tag_id: string | null }>>();
+
+  if (tagCheckError) {
+    return {
+      ok: false,
+      status: 500,
+      error: "Could not verify HAU ID availability right now.",
+    };
+  }
+
+  const conflict = (tagRows ?? []).find(
+    (row) =>
+      row.email.trim().toLowerCase() !== normalizedViewer &&
+      Boolean(row.rfid_tag_id) &&
+      normalizeRfidCompare(row.rfid_tag_id ?? "") === serialCompare
+  );
+
+  if (conflict) {
+    return {
+      ok: false,
+      status: 409,
+      error: "This HAU ID tag is already linked to another Angelite profile.",
+    };
+  }
+
+  const { data: updatedRow, error: updateError } = await supabase
+    .from("profiles")
+    .update({
+      rfid_tag_id: serial,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("email", normalizedViewer)
+    .select("*")
+    .single<ProfileRow>();
+
+  if (updateError || !updatedRow) {
+    return {
+      ok: false,
+      status: 500,
+      error: updateError?.message || "Failed to link HAU ID tag.",
+    };
+  }
+
+  const mapped = mapProfileRow(updatedRow);
+  cacheProfile(mapped);
+  return {
+    ok: true,
+    profile: mapped,
+    student: mapUserProfileToTapIdStudent(mapped, mapped, serial),
+  };
+}

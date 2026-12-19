@@ -7,6 +7,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { motion, useReducedMotion } from "framer-motion";
 import {
   Calendar,
+  Download,
   Home,
   IdCard,
   LogOut,
@@ -15,7 +16,15 @@ import {
   User,
 } from "lucide-react";
 import { MobileNavBarCanvas } from "@/components/MobileNavBarCanvas";
+import { PwaInstallModal } from "@/components/PwaInstallModal";
 import { DEMO_USER_PROFILE } from "@/lib/db";
+import {
+  getPwaInstallSnapshot,
+  getServerPwaInstallSnapshot,
+  initPwaInstallCapture,
+  promptNativePwaInstall,
+  subscribePwaInstall,
+} from "@/lib/pwaInstall";
 import {
   clearStoredSession,
   cn,
@@ -47,6 +56,16 @@ export function Navbar() {
     getStoredProfile,
     () => null
   );
+  const isClient = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false
+  );
+  const pwaState = useSyncExternalStore(
+    subscribePwaInstall,
+    getPwaInstallSnapshot,
+    getServerPwaInstallSnapshot
+  );
 
   const isAuthFlow =
     pathname?.startsWith("/login") || pathname?.startsWith("/onboarding");
@@ -54,6 +73,12 @@ export function Navbar() {
   const [hiddenForPath, setHiddenForPath] = useState<string | null>(null);
   const lastScrollYRef = useRef(0);
   const mobileHeaderVisible = hiddenForPath !== pathname;
+  const [isInstallingPwa, setIsInstallingPwa] = useState(false);
+  const [installGuideOpen, setInstallGuideOpen] = useState(false);
+
+  useEffect(() => {
+    initPwaInstallCapture();
+  }, []);
 
   useEffect(() => {
     if (isAuthFlow) return;
@@ -100,9 +125,24 @@ export function Navbar() {
 
   const profile = storedProfile ?? DEMO_USER_PROFILE;
   const isProfileRoute = Boolean(pathname?.startsWith("/profile"));
+  const showInstallCta = isClient && !pwaState.installed;
   const mobileActiveIndex = MOBILE_NAV_ITEMS.findIndex((item) =>
     item.href === "/" ? pathname === "/" : pathname?.startsWith(item.href)
   );
+
+  async function handleInstallAppClick() {
+    playAsmrSfx("click");
+    if (pwaState.canNativeInstall) {
+      setIsInstallingPwa(true);
+      const outcome = await promptNativePwaInstall();
+      setIsInstallingPwa(false);
+      if (outcome === "unavailable") {
+        setInstallGuideOpen(true);
+      }
+      return;
+    }
+    setInstallGuideOpen(true);
+  }
 
   return (
     <>
@@ -239,7 +279,7 @@ export function Navbar() {
       <header
         onFocus={() => setHiddenForPath(null)}
         className={cn(
-          "sticky top-0 z-30 flex h-14 items-center border-b border-zinc-200/75 bg-white/85 px-4 backdrop-blur-md will-change-transform md:hidden",
+          "sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-zinc-200/75 bg-white/85 px-4 backdrop-blur-md will-change-transform md:hidden",
           prefersReducedMotion
             ? "transition-none"
             : "transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]",
@@ -255,6 +295,24 @@ export function Navbar() {
         >
           HAUmeyt
         </Link>
+
+        {showInstallCta && (
+          <button
+            type="button"
+            disabled={isInstallingPwa}
+            onClick={() => void handleInstallAppClick()}
+            className="inline-flex min-h-[44px] cursor-pointer items-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] disabled:opacity-60"
+          >
+            <span className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#7B1113] px-3.5 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#5E0D0F]">
+              <Download
+                aria-hidden="true"
+                className="h-3.5 w-3.5"
+                strokeWidth={1.75}
+              />
+              <span>{isInstallingPwa ? "Opening..." : "Install App"}</span>
+            </span>
+          </button>
+        )}
       </header>
 
       {/* Mobile Floating Curved Bottom Navigation Bar with Three.js Notch Transition */}
@@ -333,6 +391,12 @@ export function Navbar() {
           </div>
         </nav>
       </div>
+
+      <PwaInstallModal
+        open={installGuideOpen && !pwaState.installed}
+        isIos={pwaState.isIos}
+        onClose={() => setInstallGuideOpen(false)}
+      />
     </>
   );
 }

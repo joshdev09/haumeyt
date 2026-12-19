@@ -2631,9 +2631,19 @@ export function MusicTwinExperience() {
         setViewerProfile(data.viewerProfile);
         saveStoredProfile(data.viewerProfile);
       }
-      setTwinsUnlocked(Boolean(data.unlocked));
-      setTwins(Array.isArray(data.twins) ? data.twins : []);
+      const nextTwins = Array.isArray(data.twins) ? data.twins : [];
+      const unlocked = Boolean(data.unlocked);
+      setTwinsUnlocked(unlocked);
+      setTwins(nextTwins);
       setTwinsError(null);
+      try {
+        window.sessionStorage.setItem(
+          "haumeyt_top_music_twin_v1",
+          JSON.stringify({ unlocked, topTwin: nextTwins[0] ?? null })
+        );
+      } catch {
+        // Ignore sessionStorage quota errors cleanly.
+      }
     } catch {
       setTwinsError("Network error while loading Music Twins.");
     } finally {

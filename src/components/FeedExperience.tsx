@@ -57,7 +57,6 @@ import { shouldUnoptimizeImage } from "@/lib/mediaUtils";
 import {
   DEMO_USER_PROFILE,
   SEED_CAMPUS_EVENTS,
-  SEED_MUSIC_TWINS,
   SEED_POSTS,
   SEED_STORIES,
   SEED_TAP_STUDENTS,
@@ -73,6 +72,7 @@ import {
 import type {
   FeedPost,
   FreedomWallCategory,
+  MusicTwinProfile,
   PostReply,
   PostVisibility,
   StoryItem,
@@ -404,6 +404,11 @@ export function FeedExperience() {
     left: false,
     right: true,
   });
+  const [topMusicTwin, setTopMusicTwin] = useState<MusicTwinProfile | null>(
+    null
+  );
+  const [musicTwinsUnlocked, setMusicTwinsUnlocked] = useState(false);
+  const [musicTwinLoaded, setMusicTwinLoaded] = useState(false);
 
   const updateStoriesScrollState = useCallback(() => {
     const el = storiesRailRef.current;
@@ -593,6 +598,7 @@ export function FeedExperience() {
   useEffect(() => {
     const FEED_CACHE_KEY = "haumeyt_feed_cache_v1";
     const STORIES_CACHE_KEY = "haumeyt_stories_cache_v1";
+    const TOP_TWIN_CACHE_KEY = "haumeyt_top_music_twin_v1";
     let cancelled = false;
     async function loadFeedData() {
       await Promise.resolve();
@@ -628,14 +634,25 @@ export function FeedExperience() {
             setStoryReactionCounts(cachedReactions);
           }
         }
+        const cachedTwinRaw = window.sessionStorage.getItem(TOP_TWIN_CACHE_KEY);
+        if (cachedTwinRaw) {
+          const cachedTwin = JSON.parse(cachedTwinRaw) as {
+            unlocked?: boolean;
+            topTwin?: MusicTwinProfile | null;
+          };
+          setMusicTwinsUnlocked(Boolean(cachedTwin.unlocked));
+          setTopMusicTwin(cachedTwin.topTwin ?? null);
+          setMusicTwinLoaded(true);
+        }
       } catch {
         // Ignore sessionStorage parse/quota errors cleanly.
       }
 
       try {
-        const [postsRes, storiesRes] = await Promise.all([
+        const [postsRes, storiesRes, twinsRes] = await Promise.all([
           fetch("/api/posts", { cache: "no-store" }),
           fetch("/api/stories", { cache: "no-store" }),
+          fetch("/api/music/twins", { cache: "no-store" }),
         ]);
 
         if (postsRes.ok) {
@@ -688,12 +705,43 @@ export function FeedExperience() {
             }
           }
         }
+
+        if (twinsRes.ok) {
+          const twinsData = (await twinsRes.json()) as {
+            ok?: boolean;
+            unlocked?: boolean;
+            twins?: MusicTwinProfile[];
+          };
+          if (!cancelled && twinsData.ok) {
+            const bestTwin =
+              Array.isArray(twinsData.twins) && twinsData.twins.length > 0
+                ? twinsData.twins[0]
+                : null;
+            const unlocked = Boolean(twinsData.unlocked);
+            setMusicTwinsUnlocked(unlocked);
+            setTopMusicTwin(bestTwin);
+            setMusicTwinLoaded(true);
+            try {
+              window.sessionStorage.setItem(
+                TOP_TWIN_CACHE_KEY,
+                JSON.stringify({ unlocked, topTwin: bestTwin })
+              );
+            } catch {
+              // Ignore quota errors.
+            }
+          }
+        } else if (!cancelled) {
+          setMusicTwinLoaded(true);
+        }
       } catch {
         // Randomize seeded posts cleanly on offline/network errors (post-mount only).
-        if (!cancelled && !hadCachedPosts) {
-          const randomized = rankRandomizedFeedPosts(SEED_POSTS);
-          setPosts(randomized);
-          focusDeepLinkedPostRef.current(randomized);
+        if (!cancelled) {
+          setMusicTwinLoaded(true);
+          if (!hadCachedPosts) {
+            const randomized = rankRandomizedFeedPosts(SEED_POSTS);
+            setPosts(randomized);
+            focusDeepLinkedPostRef.current(randomized);
+          }
         }
       }
     }
@@ -1758,7 +1806,6 @@ export function FeedExperience() {
       .slice(0, 5);
   }, [posts]);
 
-  const topMusicTwin = SEED_MUSIC_TWINS[0];
   const featuredEvent = SEED_CAMPUS_EVENTS[0];
 
   return (
@@ -2731,59 +2778,116 @@ export function FeedExperience() {
             onClick={() => playAsmrSfx("click")}
             className="group block rounded-3xl border border-zinc-200/80 bg-white p-4 shadow-2xs transition hover:border-zinc-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
           >
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <h2 className="inline-flex items-center gap-2 text-sm font-bold text-zinc-950">
                 <Music2 aria-hidden="true" className="h-4 w-4 text-emerald-700" strokeWidth={1.5} />
                 Top Music Twin
               </h2>
-              <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-bold tabular-nums text-emerald-800">
-                {topMusicTwin.matchPercent}% Match
-              </span>
+              {!musicTwinLoaded ? (
+                <span
+                  aria-hidden="true"
+                  className="h-5 w-20 animate-pulse rounded-full bg-zinc-100"
+                />
+              ) : topMusicTwin ? (
+                musicTwinsUnlocked && topMusicTwin.matchPercent >= 0 ? (
+                  <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-bold tabular-nums text-emerald-800">
+                    {topMusicTwin.matchPercent}% Match
+                  </span>
+                ) : (
+                  <span className="rounded-full bg-zinc-100 px-2.5 py-0.5 text-xs font-semibold text-zinc-700">
+                    Set up to unlock
+                  </span>
+                )
+              ) : null}
             </div>
 
-            <div className="mt-3 flex items-center gap-3">
-              <Image
-                src={topMusicTwin.avatarUrl}
-                alt={topMusicTwin.name}
-                width={44}
-                height={44}
-                unoptimized
-                className="h-11 w-11 rounded-full object-cover ring-1 ring-zinc-200"
-              />
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-semibold text-zinc-950">
-                  {topMusicTwin.name}
-                </p>
-                <p className="truncate text-xs text-zinc-600">
-                  {topMusicTwin.college} · {topMusicTwin.listeningAura}
-                </p>
+            {!musicTwinLoaded ? (
+              <div aria-busy="true" className="mt-3 space-y-3">
+                <div className="flex items-center gap-3">
+                  <div className="h-11 w-11 shrink-0 animate-pulse rounded-full bg-zinc-100" />
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="h-3.5 w-28 animate-pulse rounded bg-zinc-100" />
+                    <div className="h-3 w-40 animate-pulse rounded bg-zinc-100" />
+                  </div>
+                </div>
+                <div className="h-14 w-full animate-pulse rounded-2xl bg-zinc-100" />
               </div>
-            </div>
+            ) : topMusicTwin ? (
+              <>
+                <div className="mt-3 flex items-center gap-3">
+                  <Image
+                    src={topMusicTwin.avatarUrl}
+                    alt={topMusicTwin.name}
+                    width={44}
+                    height={44}
+                    unoptimized={shouldUnoptimizeImage(topMusicTwin.avatarUrl)}
+                    className="h-11 w-11 rounded-full object-cover ring-1 ring-zinc-200"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-semibold text-zinc-950">
+                      {topMusicTwin.name}
+                    </p>
+                    <p className="truncate text-xs text-zinc-600">
+                      {topMusicTwin.college} · {topMusicTwin.listeningAura}
+                    </p>
+                  </div>
+                </div>
 
-            <div className="mt-3 flex items-center gap-2.5 rounded-2xl bg-zinc-950 p-2.5 text-white">
-              <div
-                aria-hidden="true"
-                className={cn(
-                  "flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br",
-                  topMusicTwin.topTrack.albumColor
-                )}
-              >
-                <Music2 className="h-4 w-4 text-white" strokeWidth={1.5} />
-              </div>
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-xs font-semibold">
-                  {topMusicTwin.topTrack.title}
+                <div className="mt-3 flex items-center gap-2.5 rounded-2xl bg-zinc-950 p-2.5 text-white">
+                  {topMusicTwin.topTrack.artworkUrl ? (
+                    <Image
+                      src={topMusicTwin.topTrack.artworkUrl}
+                      alt=""
+                      width={36}
+                      height={36}
+                      unoptimized={shouldUnoptimizeImage(
+                        topMusicTwin.topTrack.artworkUrl
+                      )}
+                      className="h-9 w-9 shrink-0 rounded-xl object-cover"
+                    />
+                  ) : (
+                    <div
+                      aria-hidden="true"
+                      className={cn(
+                        "flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br",
+                        topMusicTwin.topTrack.albumColor
+                      )}
+                    >
+                      <Music2 className="h-4 w-4 text-white" strokeWidth={1.5} />
+                    </div>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-xs font-semibold">
+                      {topMusicTwin.topTrack.title}
+                    </p>
+                    <p className="truncate text-xs text-zinc-200">
+                      {topMusicTwin.topTrack.artist}
+                    </p>
+                  </div>
+                  <ArrowUpRight
+                    aria-hidden="true"
+                    className="h-4 w-4 shrink-0 text-zinc-300 transition group-hover:text-white"
+                    strokeWidth={1.5}
+                  />
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="mt-2.5 text-xs leading-relaxed text-zinc-600">
+                  {musicTwinsUnlocked
+                    ? "No other Angelites have set up a Music Card yet. Refine your rotation or check back soon."
+                    : "Pick your Anthem and On Repeat songs to unlock your Top Music Twin match."}
                 </p>
-                <p className="truncate text-xs text-zinc-200">
-                  {topMusicTwin.topTrack.artist}
-                </p>
-              </div>
-              <ArrowUpRight
-                aria-hidden="true"
-                className="h-4 w-4 shrink-0 text-zinc-300 transition group-hover:text-white"
-                strokeWidth={1.5}
-              />
-            </div>
+                <div className="mt-3 flex items-center justify-between gap-2.5 rounded-2xl bg-zinc-950 px-3.5 py-2.5 text-white">
+                  <span className="text-xs font-semibold">Open Music Twin</span>
+                  <ArrowUpRight
+                    aria-hidden="true"
+                    className="h-4 w-4 shrink-0 text-zinc-300 transition group-hover:text-white"
+                    strokeWidth={1.5}
+                  />
+                </div>
+              </>
+            )}
           </Link>
 
           {/* 3. Trending Posts by Hashtag Engagement */}

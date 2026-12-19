@@ -83,6 +83,8 @@ export interface OnboardingDraft {
 
 export interface TapIdStudent {
   id: string;
+  email?: string;
+  isOwnProfile?: boolean;
   rfidCode: string;
   firstName: string;
   lastName: string;
