@@ -4,6 +4,7 @@ import {
   computeMusicTwinCompatibility,
   isMusicCardSetupComplete,
 } from "@/lib/musicCard";
+import { groupAndRankNotifications } from "@/lib/notifications";
 import {
   extractPostHashtags,
   formatEmailToHandle,
@@ -16,9 +17,12 @@ import type {
   ChatThread,
   FeedPost,
   FreedomWallCategory,
+  GroupedNotificationItem,
   HauCollege,
   MusicProvider,
   MusicTwinProfile,
+  NotificationActor,
+  NotificationType,
   PostKind,
   PostMediaType,
   PostReply,
@@ -27,6 +31,9 @@ import type {
   ProfileConnectionSummary,
   ProfilePhotoItem,
   ProfileReplyItem,
+  ProfileSearchResult,
+  PublicProfilePayload,
+  RawNotificationRecord,
   ShareRecipient,
   StoryItem,
   StudentOrg,
@@ -778,6 +785,7 @@ const globalForSupabase = globalThis as unknown as {
   __haumeytReplyLikesFallback?: Map<string, Set<string>>;
   __haumeytFollowsFallback?: Map<string, Set<string>>;
   __haumeytDirectMessagesFallback?: FallbackDirectMessage[];
+  __haumeytNotificationsFallback?: RawNotificationRecord[];
 };
 
 interface FallbackDirectMessage {
@@ -2127,9 +2135,15 @@ export async function togglePostLike(
 
   const { data: postRow, error: postError } = await supabase
     .from("posts")
-    .select("id, seed_likes")
+    .select("id, author_email, content, media_url, seed_likes")
     .eq("id", postId)
-    .maybeSingle<{ id: string; seed_likes: number | null }>();
+    .maybeSingle<{
+      id: string;
+      author_email: string;
+      content: string;
+      media_url: string | null;
+      seed_likes: number | null;
+    }>();
 
   if (postError) {
     throw new Error(`Failed to load post: ${postError.message}`);
@@ -2179,6 +2193,24 @@ export async function togglePostLike(
     throw new Error(`Failed to count likes: ${countError.message}`);
   }
 
+  if (liked) {
+    void createNotification({
+      recipientEmail: postRow.author_email,
+      actorEmail: normalized,
+      type: "post_like",
+      entityId: postId,
+      snippet: postRow.content,
+      mediaThumbUrl: postRow.media_url,
+    }).catch(() => {});
+  } else {
+    void removeNotification({
+      recipientEmail: postRow.author_email,
+      actorEmail: normalized,
+      type: "post_like",
+      entityId: postId,
+    }).catch(() => {});
+  }
+
   return {
     liked,
     likes: (postRow.seed_likes ?? 0) + (count ?? 0),
@@ -2209,9 +2241,15 @@ export async function togglePostRepost(
 
   const { data: postRow, error: postError } = await supabase
     .from("posts")
-    .select("id, seed_reposts")
+    .select("id, author_email, content, media_url, seed_reposts")
     .eq("id", postId)
-    .maybeSingle<{ id: string; seed_reposts: number | null }>();
+    .maybeSingle<{
+      id: string;
+      author_email: string;
+      content: string;
+      media_url: string | null;
+      seed_reposts: number | null;
+    }>();
 
   if (postError) {
     throw new Error(`Failed to load post: ${postError.message}`);
@@ -2259,6 +2297,24 @@ export async function togglePostRepost(
 
   if (countError) {
     throw new Error(`Failed to count reposts: ${countError.message}`);
+  }
+
+  if (reposted) {
+    void createNotification({
+      recipientEmail: postRow.author_email,
+      actorEmail: normalized,
+      type: "post_repost",
+      entityId: postId,
+      snippet: postRow.content,
+      mediaThumbUrl: postRow.media_url,
+    }).catch(() => {});
+  } else {
+    void removeNotification({
+      recipientEmail: postRow.author_email,
+      actorEmail: normalized,
+      type: "post_repost",
+      entityId: postId,
+    }).catch(() => {});
   }
 
   return {
@@ -2361,16 +2417,26 @@ export async function createPostReply(
       : null;
 
   let resolvedReplyToHandle = options?.replyToHandle;
-  if (validParentId && !resolvedReplyToHandle) {
+  let parentAuthorEmail: string | null = null;
+  if (validParentId) {
     const { data: parentRow } = await supabase
       .from("post_replies")
       .select("author_email")
       .eq("id", validParentId)
       .maybeSingle<{ author_email: string }>();
     if (parentRow?.author_email) {
-      resolvedReplyToHandle = formatEmailToHandle(parentRow.author_email);
+      parentAuthorEmail = parentRow.author_email.trim().toLowerCase();
+      if (!resolvedReplyToHandle) {
+        resolvedReplyToHandle = formatEmailToHandle(parentRow.author_email);
+      }
     }
   }
+
+  const { data: postMeta } = await supabase
+    .from("posts")
+    .select("author_email, media_url")
+    .eq("id", postId)
+    .maybeSingle<{ author_email: string; media_url: string | null }>();
 
   const { data, error } = await supabase
     .from("post_replies")
@@ -2387,6 +2453,32 @@ export async function createPostReply(
     throw new Error(
       `Failed to add reply: ${error?.message ?? "No data returned"}`
     );
+  }
+
+  if (postMeta?.author_email) {
+    void createNotification({
+      recipientEmail: postMeta.author_email,
+      actorEmail: normalized,
+      type: "post_reply",
+      entityId: postId,
+      replyId: data.id,
+      snippet: text,
+      mediaThumbUrl: postMeta.media_url,
+    }).catch(() => {});
+  }
+  if (
+    parentAuthorEmail &&
+    parentAuthorEmail !== postMeta?.author_email?.trim().toLowerCase()
+  ) {
+    void createNotification({
+      recipientEmail: parentAuthorEmail,
+      actorEmail: normalized,
+      type: "post_reply",
+      entityId: postId,
+      replyId: data.id,
+      snippet: text,
+      mediaThumbUrl: postMeta?.media_url ?? null,
+    }).catch(() => {});
   }
 
   return {
@@ -2434,9 +2526,14 @@ export async function toggleReplyLike(
 
   const { data: replyRow, error: replyError } = await supabase
     .from("post_replies")
-    .select("id")
+    .select("id, author_email, post_id, text")
     .eq("id", replyId)
-    .maybeSingle<{ id: string }>();
+    .maybeSingle<{
+      id: string;
+      author_email: string;
+      post_id: string;
+      text: string;
+    }>();
 
   if (replyError) {
     throw new Error(`Failed to load comment: ${replyError.message}`);
@@ -2484,6 +2581,24 @@ export async function toggleReplyLike(
 
   if (countError) {
     throw new Error(`Failed to count comment likes: ${countError.message}`);
+  }
+
+  if (liked) {
+    void createNotification({
+      recipientEmail: replyRow.author_email,
+      actorEmail: normalized,
+      type: "reply_like",
+      entityId: replyRow.post_id,
+      replyId,
+      snippet: replyRow.text,
+    }).catch(() => {});
+  } else {
+    void removeNotification({
+      recipientEmail: replyRow.author_email,
+      actorEmail: normalized,
+      type: "reply_like",
+      entityId: replyRow.post_id,
+    }).catch(() => {});
   }
 
   return {
@@ -2861,6 +2976,16 @@ export async function addStoryReaction(
 
   await ensureProfileExistsFast(normalized);
 
+  const { data: storyRow } = await supabase
+    .from("stories")
+    .select("author_email, caption, media_url")
+    .eq("id", storyId)
+    .maybeSingle<{
+      author_email: string;
+      caption: string;
+      media_url: string | null;
+    }>();
+
   const { error: insertError } = await supabase
     .from("story_reactions")
     .insert({
@@ -2871,6 +2996,17 @@ export async function addStoryReaction(
 
   if (insertError) {
     throw new Error(`Failed to add story reaction: ${insertError.message}`);
+  }
+
+  if (storyRow?.author_email) {
+    void createNotification({
+      recipientEmail: storyRow.author_email,
+      actorEmail: normalized,
+      type: "story_react",
+      entityId: storyId,
+      snippet: storyRow.caption,
+      mediaThumbUrl: storyRow.media_url,
+    }).catch(() => {});
   }
 
   const { count, error: countError } = await supabase
@@ -3192,7 +3328,7 @@ export async function getProfileActivity(
     supabase
       .from("profiles")
       .select("*")
-      .limit(50)
+      .limit(200)
       .returns<ProfileRow[]>(),
   ]);
 
@@ -3300,29 +3436,33 @@ export async function getProfileActivity(
   const followerSet = new Set<string>();
   const followingSet = new Set<string>();
   (followsRes.data ?? []).forEach((row) => {
-    if (row.following_email === normalized) {
-      followerSet.add(row.follower_email);
+    const f = row.follower_email.trim().toLowerCase();
+    const t = row.following_email.trim().toLowerCase();
+    if (!f || !t || f === t) return;
+    if (t === normalized) {
+      followerSet.add(f);
     }
-    if (row.follower_email === normalized) {
-      followingSet.add(row.following_email);
+    if (f === normalized) {
+      followingSet.add(t);
     }
   });
 
   const otherProfiles = (profilesRes.data ?? [])
-    .filter((row) => row.email !== normalized)
-    .map(
-      (row): ProfileConnectionSummary => ({
-        email: row.email,
+    .filter((row) => row.email.trim().toLowerCase() !== normalized)
+    .map((row): ProfileConnectionSummary => {
+      const email = row.email.trim().toLowerCase();
+      return {
+        email,
         firstName: row.first_name,
         lastName: row.last_name,
         handle: row.handle,
         college: row.college,
         course: row.course,
         avatarUrl: row.avatar_url,
-        isFollowing: followingSet.has(row.email),
-        followsYou: followerSet.has(row.email),
-      })
-    );
+        isFollowing: followingSet.has(email),
+        followsYou: followerSet.has(email),
+      };
+    });
 
   const followers = otherProfiles.filter((item) => item.followsYou);
   const following = otherProfiles.filter((item) => item.isFollowing);
@@ -3354,6 +3494,8 @@ export async function toggleProfileFollow(
   following: boolean;
   followersCount: number;
   followingCount: number;
+  targetFollowersCount: number;
+  targetFollowingCount: number;
 }> {
   const normalizedFollower = followerEmail.trim().toLowerCase();
   const normalizedTarget = targetEmail.trim().toLowerCase();
@@ -3377,14 +3519,20 @@ export async function toggleProfileFollow(
     fallbackFollows.set(normalizedFollower, existingSet);
 
     let followersCount = 0;
+    let targetFollowersCount = 0;
     fallbackFollows.forEach((set) => {
       if (set.has(normalizedFollower)) followersCount += 1;
+      if (set.has(normalizedTarget)) targetFollowersCount += 1;
     });
+
+    const targetFollowingCount = fallbackFollows.get(normalizedTarget)?.size ?? 0;
 
     return {
       following,
       followersCount,
       followingCount: existingSet.size,
+      targetFollowersCount,
+      targetFollowingCount,
     };
   }
 
@@ -3425,13 +3573,18 @@ export async function toggleProfileFollow(
         following_email: normalizedTarget,
       });
 
-    if (insertError) {
+    if (insertError && insertError.code !== "23505") {
       throw new Error(`Failed to follow student: ${insertError.message}`);
     }
     following = true;
   }
 
-  const [followersCountRes, followingCountRes] = await Promise.all([
+  const [
+    viewerFollowersRes,
+    viewerFollowingRes,
+    targetFollowersRes,
+    targetFollowingRes,
+  ] = await Promise.all([
     supabase
       .from("profile_follows")
       .select("*", { count: "exact", head: true })
@@ -3440,16 +3593,45 @@ export async function toggleProfileFollow(
       .from("profile_follows")
       .select("*", { count: "exact", head: true })
       .eq("follower_email", normalizedFollower),
+    supabase
+      .from("profile_follows")
+      .select("*", { count: "exact", head: true })
+      .eq("following_email", normalizedTarget),
+    supabase
+      .from("profile_follows")
+      .select("*", { count: "exact", head: true })
+      .eq("follower_email", normalizedTarget),
   ]);
 
-  if (followersCountRes.error || followingCountRes.error) {
+  if (
+    viewerFollowersRes.error ||
+    viewerFollowingRes.error ||
+    targetFollowersRes.error ||
+    targetFollowingRes.error
+  ) {
     throw new Error("Failed to recount follow metrics.");
+  }
+
+  if (following) {
+    void createNotification({
+      recipientEmail: normalizedTarget,
+      actorEmail: normalizedFollower,
+      type: "follow",
+    }).catch(() => {});
+  } else {
+    void removeNotification({
+      recipientEmail: normalizedTarget,
+      actorEmail: normalizedFollower,
+      type: "follow",
+    }).catch(() => {});
   }
 
   return {
     following,
-    followersCount: followersCountRes.count ?? 0,
-    followingCount: followingCountRes.count ?? 0,
+    followersCount: viewerFollowersRes.count ?? 0,
+    followingCount: viewerFollowingRes.count ?? 0,
+    targetFollowersCount: targetFollowersRes.count ?? 0,
+    targetFollowingCount: targetFollowingRes.count ?? 0,
   };
 }
 
@@ -4127,6 +4309,13 @@ export async function findProfileByNfcTag(input: {
         .eq("following_email", matched.email.toLowerCase())
         .maybeSingle<{ following_email: string }>();
       connected = Boolean(followRow);
+
+      void createNotification({
+        recipientEmail: matched.email,
+        actorEmail: normalizedViewer,
+        type: "tap_id",
+        entityId: matched.rfidTagId ?? (rawSerial || null),
+      }).catch(() => {});
     }
     return {
       student: mapUserProfileToTapIdStudent(matched, viewerProfile, rawSerial),
@@ -4257,5 +4446,883 @@ export async function linkRfidTagToProfile(
     ok: true,
     profile: mapped,
     student: mapUserProfileToTapIdStudent(mapped, mapped, serial),
+  };
+}
+
+// ============================================================================
+// Notification Persistence, Deduplication & Ranking
+// ============================================================================
+
+const fallbackNotifications: RawNotificationRecord[] =
+  globalForSupabase.__haumeytNotificationsFallback ?? [];
+if (!globalForSupabase.__haumeytNotificationsFallback) {
+  globalForSupabase.__haumeytNotificationsFallback = fallbackNotifications;
+}
+
+const DEDUPLICATED_NOTIFICATION_TYPES = new Set<NotificationType>([
+  "post_like",
+  "post_repost",
+  "reply_like",
+  "follow",
+]);
+
+interface NotificationRow {
+  id: string;
+  recipient_email: string;
+  actor_email: string;
+  type: NotificationType;
+  entity_id: string | null;
+  reply_id: string | null;
+  snippet: string | null;
+  media_thumb_url: string | null;
+  is_read: boolean;
+  created_at: string;
+}
+
+function mapNotificationRow(row: NotificationRow): RawNotificationRecord {
+  return {
+    id: row.id,
+    recipientEmail: row.recipient_email,
+    actorEmail: row.actor_email,
+    type: row.type,
+    entityId: row.entity_id,
+    replyId: row.reply_id,
+    snippet: row.snippet,
+    mediaThumbUrl: row.media_thumb_url,
+    isRead: Boolean(row.is_read),
+    createdAt: row.created_at,
+  };
+}
+
+async function createNotification(input: {
+  recipientEmail: string;
+  actorEmail: string;
+  type: NotificationType;
+  entityId?: string | null;
+  replyId?: string | null;
+  snippet?: string | null;
+  mediaThumbUrl?: string | null;
+}): Promise<void> {
+  const recipient = input.recipientEmail.trim().toLowerCase();
+  const actor = input.actorEmail.trim().toLowerCase();
+  if (!recipient || !actor || recipient === actor) return;
+
+  const cleanSnippet = input.snippet?.trim().slice(0, 120) || null;
+  const entityId = input.entityId ?? null;
+  const supabase = getSupabaseAdmin();
+
+  if (!supabase) {
+    if (DEDUPLICATED_NOTIFICATION_TYPES.has(input.type)) {
+      for (let i = fallbackNotifications.length - 1; i >= 0; i--) {
+        const n = fallbackNotifications[i];
+        if (
+          n.recipientEmail === recipient &&
+          n.actorEmail === actor &&
+          n.type === input.type &&
+          (n.entityId ?? null) === entityId
+        ) {
+          fallbackNotifications.splice(i, 1);
+        }
+      }
+    }
+    fallbackNotifications.unshift({
+      id: `notif-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      recipientEmail: recipient,
+      actorEmail: actor,
+      type: input.type,
+      entityId,
+      replyId: input.replyId ?? null,
+      snippet: cleanSnippet,
+      mediaThumbUrl: input.mediaThumbUrl ?? null,
+      isRead: false,
+      createdAt: new Date().toISOString(),
+    });
+    return;
+  }
+
+  if (DEDUPLICATED_NOTIFICATION_TYPES.has(input.type)) {
+    let deleteQuery = supabase
+      .from("notifications")
+      .delete()
+      .eq("recipient_email", recipient)
+      .eq("actor_email", actor)
+      .eq("type", input.type);
+    deleteQuery = entityId
+      ? deleteQuery.eq("entity_id", entityId)
+      : deleteQuery.is("entity_id", null);
+    await deleteQuery;
+  }
+
+  await supabase.from("notifications").insert({
+    recipient_email: recipient,
+    actor_email: actor,
+    type: input.type,
+    entity_id: entityId,
+    reply_id: input.replyId ?? null,
+    snippet: cleanSnippet,
+    media_thumb_url: input.mediaThumbUrl ?? null,
+    is_read: false,
+  });
+}
+
+async function removeNotification(input: {
+  recipientEmail: string;
+  actorEmail: string;
+  type: NotificationType;
+  entityId?: string | null;
+}): Promise<void> {
+  const recipient = input.recipientEmail.trim().toLowerCase();
+  const actor = input.actorEmail.trim().toLowerCase();
+  if (!recipient || !actor) return;
+
+  const entityId = input.entityId ?? null;
+  const supabase = getSupabaseAdmin();
+
+  if (!supabase) {
+    for (let i = fallbackNotifications.length - 1; i >= 0; i--) {
+      const n = fallbackNotifications[i];
+      if (
+        n.recipientEmail === recipient &&
+        n.actorEmail === actor &&
+        n.type === input.type &&
+        (n.entityId ?? null) === entityId
+      ) {
+        fallbackNotifications.splice(i, 1);
+      }
+    }
+    return;
+  }
+
+  let deleteQuery = supabase
+    .from("notifications")
+    .delete()
+    .eq("recipient_email", recipient)
+    .eq("actor_email", actor)
+    .eq("type", input.type);
+  deleteQuery = entityId
+    ? deleteQuery.eq("entity_id", entityId)
+    : deleteQuery.is("entity_id", null);
+  await deleteQuery;
+}
+
+export async function listNotificationsForUser(viewerEmail: string): Promise<{
+  unreadCount: number;
+  totalCount: number;
+  items: GroupedNotificationItem[];
+}> {
+  const normalizedViewer = viewerEmail.trim().toLowerCase();
+  if (!normalizedViewer) {
+    return { unreadCount: 0, totalCount: 0, items: [] };
+  }
+
+  const supabase = getSupabaseAdmin();
+
+  if (!supabase) {
+    const rows = fallbackNotifications.filter(
+      (n) => n.recipientEmail === normalizedViewer
+    );
+    const profilesByEmail = new Map<string, NotificationActor>();
+    for (const [email, p] of fallbackProfiles.entries()) {
+      profilesByEmail.set(email.toLowerCase(), {
+        email: p.email,
+        name: `${p.firstName} ${p.lastName}`.trim(),
+        handle: p.handle,
+        avatarUrl: p.avatarUrl || "/images/accountant.svg",
+        college: p.college,
+      });
+    }
+    const followingSet = fallbackFollows.get(normalizedViewer) ?? new Set<string>();
+    const items = groupAndRankNotifications(rows, profilesByEmail, followingSet);
+    const unreadCount = rows.filter((r) => !r.isRead).length;
+    return { unreadCount, totalCount: rows.length, items };
+  }
+
+  const [rowsRes, followsRes] = await Promise.all([
+    supabase
+      .from("notifications")
+      .select("*")
+      .eq("recipient_email", normalizedViewer)
+      .order("created_at", { ascending: false })
+      .limit(120)
+      .returns<NotificationRow[]>(),
+    supabase
+      .from("profile_follows")
+      .select("following_email")
+      .eq("follower_email", normalizedViewer)
+      .returns<Array<{ following_email: string }>>(),
+  ]);
+
+  if (rowsRes.error) {
+    throw new Error(`Failed to load notifications: ${rowsRes.error.message}`);
+  }
+
+  const rows = (rowsRes.data ?? []).map(mapNotificationRow);
+  const actorEmails = Array.from(
+    new Set(rows.map((r) => r.actorEmail.trim().toLowerCase()).filter(Boolean))
+  );
+
+  const profilesByEmail = new Map<string, NotificationActor>();
+  if (actorEmails.length > 0) {
+    const { data: actorRows } = await supabase
+      .from("profiles")
+      .select("email, first_name, last_name, handle, avatar_url, college")
+      .in("email", actorEmails)
+      .returns<
+        Array<{
+          email: string;
+          first_name: string;
+          last_name: string;
+          handle: string;
+          avatar_url: string;
+          college: HauCollege;
+        }>
+      >();
+    for (const row of actorRows ?? []) {
+      const email = row.email.trim().toLowerCase();
+      profilesByEmail.set(email, {
+        email,
+        name: `${row.first_name} ${row.last_name}`.trim(),
+        handle: row.handle,
+        avatarUrl: row.avatar_url || "/images/accountant.svg",
+        college: row.college,
+      });
+    }
+  }
+
+  const followingSet = new Set(
+    (followsRes.data ?? []).map((f) => f.following_email.trim().toLowerCase())
+  );
+
+  const items = groupAndRankNotifications(rows, profilesByEmail, followingSet);
+  const unreadCount = rows.filter((r) => !r.isRead).length;
+
+  return {
+    unreadCount,
+    totalCount: rows.length,
+    items,
+  };
+}
+
+export async function markNotificationsRead(
+  viewerEmail: string,
+  options: { markAll?: boolean; notificationIds?: string[] }
+): Promise<{ unreadCount: number }> {
+  const normalizedViewer = viewerEmail.trim().toLowerCase();
+  if (!normalizedViewer) {
+    return { unreadCount: 0 };
+  }
+
+  const supabase = getSupabaseAdmin();
+  const validIds = (options.notificationIds ?? []).filter((id) =>
+    typeof id === "string" && id.trim().length > 0
+  );
+
+  if (!supabase) {
+    for (const n of fallbackNotifications) {
+      if (n.recipientEmail !== normalizedViewer) continue;
+      if (options.markAll || validIds.includes(n.id)) {
+        n.isRead = true;
+      }
+    }
+    const unreadCount = fallbackNotifications.filter(
+      (n) => n.recipientEmail === normalizedViewer && !n.isRead
+    ).length;
+    return { unreadCount };
+  }
+
+  if (options.markAll) {
+    await supabase
+      .from("notifications")
+      .update({ is_read: true })
+      .eq("recipient_email", normalizedViewer)
+      .eq("is_read", false);
+  } else if (validIds.length > 0) {
+    const uuidIds = validIds.filter((id) => UUID_REGEX.test(id));
+    if (uuidIds.length > 0) {
+      await supabase
+        .from("notifications")
+        .update({ is_read: true })
+        .eq("recipient_email", normalizedViewer)
+        .in("id", uuidIds);
+    }
+  }
+
+  const { count } = await supabase
+    .from("notifications")
+    .select("*", { count: "exact", head: true })
+    .eq("recipient_email", normalizedViewer)
+    .eq("is_read", false);
+
+  return { unreadCount: count ?? 0 };
+}
+
+function normalizeHandleSlug(rawHandle: string): string {
+  let decoded = rawHandle;
+  try {
+    decoded = decodeURIComponent(rawHandle);
+  } catch {
+    decoded = rawHandle;
+  }
+  return decoded.replace(/^@+/, "").trim().toLowerCase();
+}
+
+function scoreProfileSearchMatch(
+  profile: {
+    firstName: string;
+    lastName: string;
+    handle: string;
+    college: string;
+    course: string;
+    verifiedHau: boolean;
+    isFollowing: boolean;
+  },
+  normalizedQuery: string,
+  tokens: string[]
+): number | null {
+  const first = profile.firstName.trim().toLowerCase();
+  const last = profile.lastName.trim().toLowerCase();
+  const full = `${first} ${last}`.trim();
+  const handleSlug = profile.handle.replace(/^@+/, "").trim().toLowerCase();
+  const college = profile.college.trim().toLowerCase();
+  const course = profile.course.trim().toLowerCase();
+  const haystack = `${full} ${handleSlug} ${college} ${course}`;
+
+  if (tokens.length > 0 && !tokens.every((t) => haystack.includes(t))) {
+    return null;
+  }
+
+  let score = 0;
+  if (normalizedQuery) {
+    if (handleSlug === normalizedQuery) score += 120;
+    else if (full === normalizedQuery) score += 110;
+    else if (handleSlug.startsWith(normalizedQuery)) score += 90;
+    else if (first.startsWith(normalizedQuery) || full.startsWith(normalizedQuery)) {
+      score += 80;
+    } else if (last.startsWith(normalizedQuery)) score += 70;
+    else score += 40;
+  }
+
+  if (profile.isFollowing) score += 12;
+  if (profile.verifiedHau) score += 5;
+  return score;
+}
+
+function buildSeedProfile(stu: TapIdStudent): UserProfile {
+  const slug = stu.handle.replace(/^@+/, "").trim().toLowerCase();
+  return {
+    id: stu.id,
+    email: `${slug}@student.hau.edu.ph`,
+    firstName: stu.firstName,
+    lastName: stu.lastName,
+    handle: stu.handle,
+    age: 20,
+    course: stu.course,
+    college: stu.college,
+    avatarUrl: stu.avatarUrl,
+    bio: stu.bio,
+    interests: stu.interests,
+    connectedMusicProviders: [stu.musicProvider],
+    topTracks: stu.sharedTrack ? [stu.sharedTrack] : [],
+    verifiedHau: stu.verifiedHau,
+    createdAt: new Date().toISOString(),
+  };
+}
+
+export async function searchProfiles(
+  rawQuery: string,
+  viewerEmail?: string | null,
+  limit = 12
+): Promise<ProfileSearchResult[]> {
+  const normalizedViewer = viewerEmail?.trim().toLowerCase() ?? null;
+  const normalizedQuery = normalizeHandleSlug(rawQuery);
+  const tokens = normalizedQuery
+    ? normalizedQuery.split(/\s+/).filter(Boolean)
+    : [];
+  const safeLimit = Math.max(1, Math.min(30, limit));
+
+  const supabase = getSupabaseAdmin();
+
+  if (!supabase) {
+    const followingSet = normalizedViewer
+      ? fallbackFollows.get(normalizedViewer) ?? new Set<string>()
+      : new Set<string>();
+
+    const seenHandles = new Set<string>();
+    const pool: UserProfile[] = [];
+
+    for (const profile of fallbackProfiles.values()) {
+      const slug = normalizeHandleSlug(profile.handle);
+      if (!slug || seenHandles.has(slug)) continue;
+      seenHandles.add(slug);
+      pool.push(profile);
+    }
+    for (const stu of SEED_TAP_STUDENTS) {
+      const slug = normalizeHandleSlug(stu.handle);
+      if (!slug || seenHandles.has(slug)) continue;
+      seenHandles.add(slug);
+      pool.push(buildSeedProfile(stu));
+    }
+
+    const scored: Array<{ result: ProfileSearchResult; score: number }> = [];
+    for (const p of pool) {
+      const email = p.email.trim().toLowerCase();
+      const isMe = Boolean(normalizedViewer && email === normalizedViewer);
+      if (!normalizedQuery && isMe) continue;
+      const isFollowing = followingSet.has(email);
+      const followsYou = Boolean(
+        normalizedViewer && fallbackFollows.get(email)?.has(normalizedViewer)
+      );
+      const score = scoreProfileSearchMatch(
+        {
+          firstName: p.firstName,
+          lastName: p.lastName,
+          handle: p.handle,
+          college: p.college,
+          course: p.course,
+          verifiedHau: p.verifiedHau,
+          isFollowing,
+        },
+        normalizedQuery,
+        tokens
+      );
+      if (score === null) continue;
+      scored.push({
+        score,
+        result: {
+          email,
+          firstName: p.firstName,
+          lastName: p.lastName,
+          handle: p.handle,
+          college: p.college,
+          course: p.course,
+          avatarUrl: p.avatarUrl,
+          bio: p.bio,
+          verifiedHau: p.verifiedHau,
+          isFollowing,
+          followsYou,
+          isMe,
+        },
+      });
+    }
+
+    return scored
+      .sort((a, b) => {
+        if (b.score !== a.score) return b.score - a.score;
+        const nameA = `${a.result.firstName} ${a.result.lastName}`.toLowerCase();
+        const nameB = `${b.result.firstName} ${b.result.lastName}`.toLowerCase();
+        return nameA.localeCompare(nameB);
+      })
+      .slice(0, safeLimit)
+      .map((entry) => entry.result);
+  }
+
+  const [profilesRes, followsRes] = await Promise.all([
+    supabase
+      .from("profiles")
+      .select("*")
+      .limit(200)
+      .returns<ProfileRow[]>(),
+    normalizedViewer
+      ? supabase
+          .from("profile_follows")
+          .select("follower_email, following_email")
+          .or(
+            `follower_email.eq.${normalizedViewer},following_email.eq.${normalizedViewer}`
+          )
+          .returns<Array<{ follower_email: string; following_email: string }>>()
+      : Promise.resolve({
+          data: [] as Array<{ follower_email: string; following_email: string }>,
+          error: null,
+        }),
+  ]);
+
+  if (profilesRes.error) {
+    throw new Error(`Failed to search profiles: ${profilesRes.error.message}`);
+  }
+
+  const followingSet = new Set<string>();
+  const followerSet = new Set<string>();
+  if (normalizedViewer && !followsRes.error) {
+    for (const row of followsRes.data ?? []) {
+      const f = row.follower_email.toLowerCase();
+      const t = row.following_email.toLowerCase();
+      if (f === normalizedViewer) followingSet.add(t);
+      if (t === normalizedViewer) followerSet.add(f);
+    }
+  }
+
+  const scored: Array<{ result: ProfileSearchResult; score: number }> = [];
+  for (const row of profilesRes.data ?? []) {
+    const email = row.email.trim().toLowerCase();
+    const isMe = Boolean(normalizedViewer && email === normalizedViewer);
+    if (!normalizedQuery && isMe) continue;
+
+    const isFollowing = followingSet.has(email);
+    const followsYou = followerSet.has(email);
+    const score = scoreProfileSearchMatch(
+      {
+        firstName: row.first_name,
+        lastName: row.last_name,
+        handle: row.handle,
+        college: row.college,
+        course: row.course,
+        verifiedHau: Boolean(row.verified_hau),
+        isFollowing,
+      },
+      normalizedQuery,
+      tokens
+    );
+    if (score === null) continue;
+
+    scored.push({
+      score,
+      result: {
+        email,
+        firstName: row.first_name,
+        lastName: row.last_name,
+        handle: row.handle,
+        college: row.college,
+        course: row.course,
+        avatarUrl: row.avatar_url,
+        bio: row.bio ?? "",
+        verifiedHau: Boolean(row.verified_hau),
+        isFollowing,
+        followsYou,
+        isMe,
+      },
+    });
+  }
+
+  return scored
+    .sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      const nameA = `${a.result.firstName} ${a.result.lastName}`.toLowerCase();
+      const nameB = `${b.result.firstName} ${b.result.lastName}`.toLowerCase();
+      return nameA.localeCompare(nameB);
+    })
+    .slice(0, safeLimit)
+    .map((entry) => entry.result);
+}
+
+export async function getPublicProfileByHandle(
+  rawHandle: string,
+  viewerEmail?: string | null
+): Promise<PublicProfilePayload | null> {
+  const slug = normalizeHandleSlug(rawHandle);
+  if (!slug || !/^[a-z0-9._-]+$/.test(slug)) {
+    return null;
+  }
+
+  const normalizedViewer = viewerEmail?.trim().toLowerCase() ?? null;
+  const supabase = getSupabaseAdmin();
+
+  if (!supabase) {
+    let targetProfile: UserProfile | null = null;
+    for (const p of fallbackProfiles.values()) {
+      if (normalizeHandleSlug(p.handle) === slug) {
+        targetProfile = p;
+        break;
+      }
+    }
+    if (!targetProfile) {
+      const seedMatch = SEED_TAP_STUDENTS.find(
+        (stu) => normalizeHandleSlug(stu.handle) === slug
+      );
+      if (seedMatch) {
+        targetProfile = buildSeedProfile(seedMatch);
+      }
+    }
+    if (!targetProfile) return null;
+
+    const targetEmail = targetProfile.email.trim().toLowerCase();
+    const isOwnProfile = Boolean(
+      normalizedViewer && normalizedViewer === targetEmail
+    );
+    const allPosts = await listFeedPosts(normalizedViewer);
+    const posts = allPosts.filter((post) => {
+      if (normalizeHandleSlug(post.authorHandle) !== slug) return false;
+      if (!isOwnProfile && post.isAnonymous) return false;
+      if (!isOwnProfile && (post.visibility ?? "public") === "only_me") {
+        return false;
+      }
+      return true;
+    });
+    const photos: ProfilePhotoItem[] = posts
+      .filter((post) => Boolean(post.mediaUrl))
+      .map((post) => ({
+        id: `post-${post.id}`,
+        targetId: post.id,
+        source: "post",
+        mediaUrl: post.mediaUrl,
+        mediaType: post.mediaType,
+        gradient:
+          post.imageGradient ?? "from-[#7B1113] via-rose-800 to-amber-700",
+        caption: post.content,
+        campusSpot: post.campusSpot,
+        createdAt: post.createdAt,
+        visibility: post.visibility ?? "public",
+      }));
+    const reposts = allPosts.filter((post) => {
+      if (!isOwnProfile && post.isAnonymous) return false;
+      return Boolean(fallbackReposts.get(post.id)?.has(targetEmail));
+    });
+    const replies: ProfileReplyItem[] = [];
+    for (const post of allPosts) {
+      for (const reply of post.replies) {
+        if (normalizeHandleSlug(reply.handle) !== slug) continue;
+        replies.push({
+          id: reply.id,
+          postId: post.id,
+          postAuthorName: post.isAnonymous
+            ? "Anonymous Angelite"
+            : post.authorName,
+          postExcerpt: post.content,
+          replyToHandle: reply.replyToHandle,
+          text: reply.text,
+          likes: reply.likes ?? 0,
+          createdAt: reply.createdAt,
+        });
+      }
+    }
+
+    let followersCount = 0;
+    let followingCount = 0;
+    for (const [fEmail, set] of fallbackFollows.entries()) {
+      if (fEmail === targetEmail) followingCount = set.size;
+      if (set.has(targetEmail)) followersCount += 1;
+    }
+    const isFollowing = Boolean(
+      normalizedViewer && fallbackFollows.get(normalizedViewer)?.has(targetEmail)
+    );
+    const followsYou = Boolean(
+      normalizedViewer && fallbackFollows.get(targetEmail)?.has(normalizedViewer)
+    );
+
+    const safeProfile: UserProfile = isOwnProfile
+      ? targetProfile
+      : { ...targetProfile, rfidTagId: undefined };
+
+    return {
+      profile: safeProfile,
+      isOwnProfile,
+      isFollowing,
+      followsYou,
+      stats: {
+        postsCount: posts.length,
+        followersCount,
+        followingCount,
+      },
+      posts,
+      photos,
+      reposts,
+      replies,
+      musicMatchPercent: null,
+    };
+  }
+
+  const withAt = await supabase
+    .from("profiles")
+    .select("*")
+    .ilike("handle", `@${slug}`)
+    .maybeSingle<ProfileRow>();
+
+  let targetRow = withAt.data;
+  if (!targetRow && !withAt.error) {
+    const withoutAt = await supabase
+      .from("profiles")
+      .select("*")
+      .ilike("handle", slug)
+      .maybeSingle<ProfileRow>();
+    targetRow = withoutAt.data;
+  }
+
+  if (!targetRow) {
+    return null;
+  }
+
+  const targetProfile = mapProfileRow(targetRow);
+  const targetEmail = targetRow.email.trim().toLowerCase();
+  const isOwnProfile = Boolean(
+    normalizedViewer && normalizedViewer === targetEmail
+  );
+
+  const [
+    visiblePosts,
+    targetPostIdsRes,
+    targetRepostIdsRes,
+    targetRepliesRes,
+    followsRes,
+    viewerProfile,
+  ] = await Promise.all([
+    listFeedPosts(normalizedViewer),
+    supabase
+      .from("posts")
+      .select("id")
+      .eq("author_email", targetEmail)
+      .order("created_at", { ascending: false })
+      .limit(100)
+      .returns<Array<{ id: string }>>(),
+    supabase
+      .from("post_reposts")
+      .select("post_id")
+      .eq("user_email", targetEmail)
+      .limit(100)
+      .returns<Array<{ post_id: string }>>(),
+    supabase
+      .from("post_replies")
+      .select("*")
+      .eq("author_email", targetEmail)
+      .order("created_at", { ascending: false })
+      .limit(100)
+      .returns<ReplyRow[]>(),
+    supabase
+      .from("profile_follows")
+      .select("follower_email, following_email")
+      .or(
+        `follower_email.eq.${targetEmail},following_email.eq.${targetEmail}`
+      )
+      .returns<Array<{ follower_email: string; following_email: string }>>(),
+    normalizedViewer && !isOwnProfile
+      ? getProfileByEmail(normalizedViewer)
+      : Promise.resolve(null),
+  ]);
+
+  const targetPostIdSet = new Set(
+    (targetPostIdsRes.data ?? []).map((row) => row.id)
+  );
+  const targetRepostIdSet = new Set(
+    (targetRepostIdsRes.data ?? []).map((row) => row.post_id)
+  );
+
+  const posts = visiblePosts.filter((post) => {
+    if (!targetPostIdSet.has(post.id)) return false;
+    if (!isOwnProfile && post.isAnonymous) return false;
+    return true;
+  });
+
+  const reposts = visiblePosts.filter((post) => {
+    if (!targetRepostIdSet.has(post.id)) return false;
+    if (!isOwnProfile && post.isAnonymous) return false;
+    return true;
+  });
+
+  const postById = new Map<string, FeedPost>();
+  visiblePosts.forEach((post) => postById.set(post.id, post));
+
+  const visibleReplyRows = (targetRepliesRes.data ?? []).filter((row) =>
+    postById.has(row.post_id)
+  );
+
+  const replyLikeCounts = new Map<string, number>();
+  const missingReplyIds: string[] = [];
+  for (const row of visibleReplyRows) {
+    const parentPost = postById.get(row.post_id);
+    const matchingReply = parentPost?.replies.find((r) => r.id === row.id);
+    if (matchingReply) {
+      replyLikeCounts.set(row.id, matchingReply.likes);
+    } else {
+      missingReplyIds.push(row.id);
+    }
+  }
+  if (missingReplyIds.length > 0) {
+    const { data: replyLikesData } = await supabase
+      .from("post_reply_likes")
+      .select("reply_id")
+      .in("reply_id", missingReplyIds)
+      .returns<Array<{ reply_id: string }>>();
+    for (const row of replyLikesData ?? []) {
+      replyLikeCounts.set(
+        row.reply_id,
+        (replyLikeCounts.get(row.reply_id) ?? 0) + 1
+      );
+    }
+  }
+
+  const replies: ProfileReplyItem[] = visibleReplyRows.map((row) => {
+    const parentPost = postById.get(row.post_id)!;
+    const matchingReply = parentPost.replies.find((r) => r.id === row.id);
+    return {
+      id: row.id,
+      postId: row.post_id,
+      postAuthorName: parentPost.isAnonymous
+        ? "Anonymous Angelite"
+        : parentPost.authorName,
+      postExcerpt: parentPost.content,
+      replyToHandle: matchingReply?.replyToHandle,
+      text: row.text,
+      likes: replyLikeCounts.get(row.id) ?? 0,
+      createdAt: formatRelativeTime(row.created_at),
+    };
+  });
+
+  const photos: ProfilePhotoItem[] = posts
+    .filter((post) => Boolean(post.mediaUrl))
+    .map((post) => ({
+      id: `post-${post.id}`,
+      targetId: post.id,
+      source: "post",
+      mediaUrl: post.mediaUrl,
+      mediaType: post.mediaType,
+      gradient:
+        post.imageGradient ?? "from-[#7B1113] via-rose-800 to-amber-700",
+      caption: post.content,
+      campusSpot: post.campusSpot,
+      createdAt: post.createdAt,
+      visibility: post.visibility ?? "public",
+    }));
+
+  const followerSet = new Set<string>();
+  const followingSet = new Set<string>();
+  for (const row of followsRes.data ?? []) {
+    const f = row.follower_email.trim().toLowerCase();
+    const t = row.following_email.trim().toLowerCase();
+    if (!f || !t || f === t) continue;
+    if (t === targetEmail) followerSet.add(f);
+    if (f === targetEmail) followingSet.add(t);
+  }
+
+  const isFollowing = Boolean(
+    normalizedViewer && followerSet.has(normalizedViewer)
+  );
+  const followsYou = Boolean(
+    normalizedViewer && followingSet.has(normalizedViewer)
+  );
+
+  let musicMatchPercent: number | null = null;
+  if (
+    !isOwnProfile &&
+    viewerProfile &&
+    viewerProfile.musicCard &&
+    targetProfile.musicCard &&
+    isMusicCardSetupComplete(viewerProfile) &&
+    isMusicCardSetupComplete(targetProfile)
+  ) {
+    musicMatchPercent = computeMusicTwinCompatibility(
+      viewerProfile,
+      viewerProfile.musicCard,
+      targetProfile,
+      targetProfile.musicCard
+    ).matchPercent;
+  }
+
+  const safeProfile: UserProfile = isOwnProfile
+    ? targetProfile
+    : { ...targetProfile, rfidTagId: undefined };
+
+  return {
+    profile: safeProfile,
+    isOwnProfile,
+    isFollowing,
+    followsYou,
+    stats: {
+      postsCount: posts.length,
+      followersCount: followerSet.size,
+      followingCount: followingSet.size,
+    },
+    posts,
+    photos,
+    reposts,
+    replies,
+    musicMatchPercent,
   };
 }

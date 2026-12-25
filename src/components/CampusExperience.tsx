@@ -9,11 +9,10 @@ import {
   Compass,
   MapPin,
   Plus,
-  Search,
   ShieldCheck,
   Users,
-  X,
 } from "lucide-react";
+import { SearchInputWithDissolve } from "@/components/SearchInputWithDissolve";
 import { HAU_COLLEGES, type CollegeMeta } from "@/lib/constants";
 import {
   SEED_CAMPUS_EVENTS,
@@ -211,33 +210,18 @@ export function CampusExperience() {
         </div>
 
         {/* Search Input */}
-        <div className="relative w-full sm:w-72 md:w-80">
-          <Search
-            className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-zinc-400"
-            strokeWidth={1.5}
-          />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={
-              activeTab === "events"
-                ? "Search events, venues, tags..."
-                : "Search orgs, acronyms, focus..."
-            }
-            className="w-full rounded-2xl border border-zinc-200 bg-white py-2.5 pr-9 pl-10 text-sm text-zinc-900 shadow-xs outline-none transition focus:border-[#7B1113]"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery("")}
-              aria-label="Clear search"
-              className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-full p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800"
-            >
-              <X className="h-3.5 w-3.5" strokeWidth={1.5} />
-            </button>
-          )}
-        </div>
+        <SearchInputWithDissolve
+          value={searchQuery}
+          onValueChange={setSearchQuery}
+          placeholder={
+            activeTab === "events"
+              ? "Search events, venues, tags..."
+              : "Search orgs, acronyms, focus..."
+          }
+          clearLabel="Clear search"
+          containerClassName="w-full sm:w-72 md:w-80"
+          inputClassName="min-h-[44px] w-full rounded-2xl border border-zinc-200 bg-white pr-10 pl-10 text-sm text-zinc-900 shadow-xs focus:border-[#7B1113]"
+        />
       </div>
 
       {/* College Filter Bar (All + 7 HAU Colleges) */}

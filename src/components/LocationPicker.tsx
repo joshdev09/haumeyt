@@ -10,7 +10,8 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { Check, ChevronDown, MapPin, Plus, Search, X } from "lucide-react";
+import { Check, ChevronDown, MapPin, Plus } from "lucide-react";
+import { SearchInputWithDissolve } from "@/components/SearchInputWithDissolve";
 import { CAMPUS_SPOTS } from "@/lib/constants";
 import { cn, playAsmrSfx } from "@/lib/utils";
 
@@ -358,47 +359,27 @@ export function LocationPicker({
                 className="z-[120] rounded-2xl border border-zinc-200/95 bg-white p-2.5 shadow-xl shadow-zinc-950/12"
               >
                 {/* Free-write / Search Input */}
-                <div className="flex items-center gap-2 rounded-xl border border-zinc-300 bg-zinc-50/80 px-2.5 focus-within:border-[#7B1113] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#7B1113]/15">
-                  <Search
-                    aria-hidden="true"
-                    className="h-4 w-4 shrink-0 text-zinc-500"
-                    strokeWidth={1.5}
-                  />
-                  <input
-                    ref={inputRef}
-                    type="text"
-                    role="combobox"
-                    aria-autocomplete="list"
-                    aria-expanded={true}
-                    aria-controls={listboxId}
-                    aria-activedescendant={activeDescendantId}
-                    aria-label="Search or type a custom campus location"
-                    maxLength={48}
-                    value={query}
-                    onChange={(e) => {
-                      setQuery(e.target.value);
-                      setActiveIndex(0);
-                    }}
-                    onKeyDown={handleInputKeyDown}
-                    placeholder={placeholder}
-                    className="min-h-[42px] w-full bg-transparent py-2 text-base text-zinc-900 placeholder:text-zinc-500 outline-none sm:min-h-[38px] sm:text-sm"
-                  />
-                  {query.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        playAsmrSfx("tap");
-                        setQuery("");
-                        setActiveIndex(0);
-                        inputRef.current?.focus();
-                      }}
-                      aria-label="Clear location search"
-                      className="flex min-h-[36px] min-w-[36px] shrink-0 cursor-pointer items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-200/70 hover:text-zinc-900"
-                    >
-                      <X aria-hidden="true" className="h-3.5 w-3.5" strokeWidth={1.5} />
-                    </button>
-                  )}
-                </div>
+                <SearchInputWithDissolve
+                  inputRef={inputRef}
+                  role="combobox"
+                  aria-autocomplete="list"
+                  aria-expanded={true}
+                  aria-controls={listboxId}
+                  aria-activedescendant={activeDescendantId}
+                  aria-label="Search or type a custom campus location"
+                  maxLength={48}
+                  value={query}
+                  onValueChange={(next) => {
+                    setQuery(next);
+                    setActiveIndex(0);
+                  }}
+                  onClear={() => setActiveIndex(0)}
+                  onKeyDown={handleInputKeyDown}
+                  placeholder={placeholder}
+                  clearLabel="Clear location search"
+                  inputClassName="min-h-[42px] w-full rounded-xl border border-zinc-300 bg-zinc-50/80 pr-10 pl-10 text-base text-zinc-900 placeholder:text-zinc-500 focus:border-[#7B1113] focus:bg-white focus:ring-2 focus:ring-[#7B1113]/15 sm:min-h-[38px] sm:text-sm"
+                  overlayClassName="text-base sm:text-sm"
+                />
 
                 {/* Options Listbox */}
                 <div

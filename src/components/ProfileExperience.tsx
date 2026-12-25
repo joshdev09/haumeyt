@@ -42,6 +42,7 @@ import {
   PostVisibilityBadge,
 } from "@/components/PostOwnerMenu";
 import { SharePostModal } from "@/components/SharePostModal";
+import { SkeletonBlock, SkeletonReveal } from "@/components/SkeletonReveal";
 import { buildDarkGlassGlow, useAvatarAccent } from "@/lib/avatarColor";
 import { HAU_COLLEGES, HAU_COURSES, INTEREST_OPTIONS } from "@/lib/constants";
 import { DEMO_USER_PROFILE } from "@/lib/db";
@@ -51,6 +52,7 @@ import {
   cn,
   getStoredProfile,
   playAsmrSfx,
+  profileHrefFromHandle,
   saveStoredProfile,
   subscribeStoredProfile,
   tokenizeHashtagText,
@@ -629,6 +631,29 @@ export function ProfileExperience() {
         error?: string;
       };
       if (res.ok && data.ok) {
+        if (
+          typeof data.followersCount === "number" ||
+          typeof data.followingCount === "number"
+        ) {
+          setActivity((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  stats: {
+                    ...prev.stats,
+                    followersCount:
+                      typeof data.followersCount === "number"
+                        ? data.followersCount
+                        : prev.stats.followersCount,
+                    followingCount:
+                      typeof data.followingCount === "number"
+                        ? data.followingCount
+                        : prev.stats.followingCount,
+                  },
+                }
+              : prev
+          );
+        }
         setLiveAnnouncement(
           data.following
             ? `Followed ${target.firstName} ${target.lastName}.`
@@ -953,17 +978,25 @@ export function ProfileExperience() {
         )}
 
         {/* Tab Panels */}
-        <div>
-          {loading ? (
+        <SkeletonReveal
+          loading={loading}
+          label="Loading profile activity..."
+          skeleton={
             <div className="divide-y divide-zinc-200/80">
               {[0, 1, 2].map((skeleton) => (
-                <div key={skeleton} className="py-5">
-                  <div className="h-16 animate-pulse rounded-2xl bg-zinc-200/60" />
+                <div key={skeleton} className="flex gap-3 py-5">
+                  <SkeletonBlock className="h-10 w-10 shrink-0 rounded-full" />
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <SkeletonBlock className="h-3.5 w-36 rounded-full" />
+                    <SkeletonBlock className="h-3.5 w-full rounded-full" />
+                    <SkeletonBlock className="h-3.5 w-3/4 rounded-full" />
+                  </div>
                 </div>
               ))}
             </div>
-          ) : (
-            <>
+          }
+        >
+          <>
               {/* 1. Posts Timeline */}
               {activeTab === "posts" && (
                 <div
@@ -1352,25 +1385,50 @@ export function ProfileExperience() {
                               <EyeOff className="h-4 w-4" strokeWidth={1.5} />
                             </span>
                           ) : (
-                            <Image
-                              src={post.authorAvatar}
-                              alt={post.authorName}
-                              width={40}
-                              height={40}
-                              unoptimized
-                              className="h-10 w-10 shrink-0 rounded-full object-cover ring-1 ring-zinc-200"
-                            />
+                            <Link
+                              href={profileHrefFromHandle(post.authorHandle)}
+                              onClick={() => playAsmrSfx("tap")}
+                              className="shrink-0 rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                            >
+                              <Image
+                                src={post.authorAvatar}
+                                alt={post.authorName}
+                                width={40}
+                                height={40}
+                                unoptimized
+                                className="h-10 w-10 rounded-full object-cover ring-1 ring-zinc-200"
+                              />
+                            </Link>
                           )}
 
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                              <p className="text-sm font-semibold text-zinc-950">
-                                {post.isAnonymous
-                                  ? "Anonymous Angelite"
-                                  : post.authorName}
-                              </p>
+                              {post.isAnonymous ? (
+                                <p className="text-sm font-semibold text-zinc-950">
+                                  Anonymous Angelite
+                                </p>
+                              ) : (
+                                <Link
+                                  href={profileHrefFromHandle(post.authorHandle)}
+                                  onClick={() => playAsmrSfx("tap")}
+                                  className="text-sm font-semibold text-zinc-950 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                                >
+                                  {post.authorName}
+                                </Link>
+                              )}
                               <p className="text-xs text-zinc-600">
-                                {post.authorHandle} · {post.createdAt}
+                                {post.isAnonymous ? (
+                                  post.authorHandle
+                                ) : (
+                                  <Link
+                                    href={profileHrefFromHandle(post.authorHandle)}
+                                    onClick={() => playAsmrSfx("tap")}
+                                    className="hover:text-zinc-950 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                                  >
+                                    {post.authorHandle}
+                                  </Link>
+                                )}{" "}
+                                · {post.createdAt}
                               </p>
                             </div>
 
@@ -1526,8 +1584,7 @@ export function ProfileExperience() {
                 </div>
               )}
             </>
-          )}
-        </div>
+        </SkeletonReveal>
       </section>
 
       {/* D. Edit Profile Modal */}
@@ -1897,7 +1954,14 @@ export function ProfileExperience() {
                           key={student.email}
                           className="flex items-center justify-between gap-3 rounded-2xl border border-zinc-200 p-3"
                         >
-                          <div className="flex min-w-0 items-center gap-2.5">
+                          <Link
+                            href={profileHrefFromHandle(student.handle)}
+                            onClick={() => {
+                              playAsmrSfx("tap");
+                              setConnectionsModalTab(null);
+                            }}
+                            className="flex min-w-0 flex-1 items-center gap-2.5 rounded-xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                          >
                             <Image
                               src={student.avatarUrl}
                               alt={`${student.firstName} ${student.lastName}`}
@@ -1907,14 +1971,14 @@ export function ProfileExperience() {
                               className="h-10 w-10 shrink-0 rounded-full object-cover ring-1 ring-zinc-200"
                             />
                             <div className="min-w-0">
-                              <p className="truncate text-sm font-semibold text-zinc-950">
+                              <p className="truncate text-sm font-semibold text-zinc-950 hover:underline">
                                 {student.firstName} {student.lastName}
                               </p>
                               <p className="truncate text-xs text-zinc-700">
                                 {student.handle} · {student.college}
                               </p>
                             </div>
-                          </div>
+                          </Link>
 
                           <button
                             type="button"

@@ -49,6 +49,7 @@ import {
   cn,
   getStoredProfile,
   playAsmrSfx,
+  profileHrefFromHandle,
   saveStoredProfile,
   subscribeStoredProfile,
 } from "@/lib/utils";
@@ -315,17 +316,21 @@ export function TapIdExperience() {
     setScannerMode("camera");
   }, []);
 
-  // Keyboard Escape handler for the NFC Exception Modal
+  // Keyboard Escape handler for the NFC Exception & Camera Rejection Modals
   useEffect(() => {
-    if (!activeNfcModal) return;
+    if (!activeNfcModal && !cameraRejection) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        if (cameraRejection) {
+          setCameraRejection(null);
+          return;
+        }
         handleCloseNfcModal();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeNfcModal, handleCloseNfcModal]);
+  }, [activeNfcModal, cameraRejection, handleCloseNfcModal]);
 
   // Manage live camera stream when in mobile Camera ID Scan mode
   useEffect(() => {
@@ -891,7 +896,7 @@ export function TapIdExperience() {
     }
   }
 
-  function handleResetScanner() {
+  const handleResetScanner = useCallback(() => {
     playAsmrSfx("click");
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
@@ -914,7 +919,7 @@ export function TapIdExperience() {
     } else if (env.nfcSupported) {
       void startNfcScan();
     }
-  }
+  }, [env.nfcSupported, scannerMode, startNfcScan]);
 
   function handleToggleConnect(targetId: string) {
     playAsmrSfx("select");
@@ -983,6 +988,37 @@ export function TapIdExperience() {
   const showResultCard =
     (scannerMode === "nfc" && scanState === "scanned") ||
     Boolean(cameraVerified);
+
+  const isFullScreenProfileOpen = Boolean(
+    showResultCard && (activeStudent || cameraVerified)
+  );
+
+  // Lock background scroll while the full-screen verified profile is open
+  useEffect(() => {
+    if (!isFullScreenProfileOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [isFullScreenProfileOpen]);
+
+  // Allow Escape key to dismiss the full-screen verified profile
+  useEffect(() => {
+    if (!isFullScreenProfileOpen || activeNfcModal || cameraRejection) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        handleResetScanner();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    isFullScreenProfileOpen,
+    activeNfcModal,
+    cameraRejection,
+    handleResetScanner,
+  ]);
 
   const cameraCollegeLabel =
     cameraVerified?.collegeCode && activeCollegeMeta
@@ -1163,7 +1199,7 @@ export function TapIdExperience() {
 
       {/* Mobile State — Unified Hardware & Optical ID Scanner */}
       {env.hydrated && env.isMobile && (
-        <div className="space-y-4">
+        <div className="space-y-4 pb-6">
           {/* Hidden file input for photo upload fallback */}
           <input
             ref={fileInputRef}
@@ -1175,100 +1211,12 @@ export function TapIdExperience() {
             aria-label="Upload HAU Student ID photo"
           />
 
-          {/* Scanner Mode Switcher */}
-          {!showResultCard && (
-            <div
-              role="tablist"
-              aria-label="ID scanner mode"
-              className="grid grid-cols-2 border-b border-zinc-200"
-            >
-              <button
-                id="tab-nfc"
-                type="button"
-                role="tab"
-                aria-selected={scannerMode === "nfc"}
-                aria-controls="tap-nfc-panel"
-                onClick={handleSwitchToNfc}
-                className={cn(
-                  "relative inline-flex min-h-[48px] cursor-pointer items-center justify-center gap-2 px-4 py-3 text-sm font-semibold transition-colors",
-                  focusRingClasses,
-                  scannerMode === "nfc"
-                    ? "text-zinc-950"
-                    : "text-zinc-700 hover:bg-zinc-50 hover:text-zinc-950"
-                )}
-              >
-                <Wifi
-                  className={cn(
-                    "h-4 w-4 transition-colors",
-                    scannerMode === "nfc" ? "text-[#7B1113]" : "text-zinc-700"
-                  )}
-                  strokeWidth={1.75}
-                  aria-hidden="true"
-                />
-                <span>NFC Tap</span>
-                {scannerMode === "nfc" && (
-                  <motion.span
-                    layoutId="tap-scanner-tab-indicator"
-                    aria-hidden="true"
-                    transition={
-                      prefersReducedMotion
-                        ? { duration: 0 }
-                        : { type: "spring", stiffness: 420, damping: 32 }
-                    }
-                    className="absolute right-4 bottom-0 left-4 h-[2.5px] rounded-full bg-[#7B1113]"
-                  />
-                )}
-              </button>
-
-              <button
-                id="tab-camera"
-                type="button"
-                role="tab"
-                aria-selected={scannerMode === "camera"}
-                aria-controls="tap-camera-panel"
-                onClick={handleSwitchToCamera}
-                className={cn(
-                  "relative inline-flex min-h-[48px] cursor-pointer items-center justify-center gap-2 px-4 py-3 text-sm font-semibold transition-colors",
-                  focusRingClasses,
-                  scannerMode === "camera"
-                    ? "text-zinc-950"
-                    : "text-zinc-700 hover:bg-zinc-50 hover:text-zinc-950"
-                )}
-              >
-                <Camera
-                  className={cn(
-                    "h-4 w-4 transition-colors",
-                    scannerMode === "camera"
-                      ? "text-[#7B1113]"
-                      : "text-zinc-700"
-                  )}
-                  strokeWidth={1.75}
-                  aria-hidden="true"
-                />
-                <span>Camera ID Scan</span>
-                {scannerMode === "camera" && (
-                  <motion.span
-                    layoutId="tap-scanner-tab-indicator"
-                    aria-hidden="true"
-                    transition={
-                      prefersReducedMotion
-                        ? { duration: 0 }
-                        : { type: "spring", stiffness: 420, damping: 32 }
-                    }
-                    className="absolute right-4 bottom-0 left-4 h-[2.5px] rounded-full bg-[#7B1113]"
-                  />
-                )}
-              </button>
-            </div>
-          )}
-
           <AnimatePresence mode="wait">
             {!showResultCard && scannerMode === "nfc" && (
               <motion.section
                 key="mobile-nfc-scanner"
                 id="tap-nfc-panel"
-                role="tabpanel"
-                aria-labelledby="tab-nfc"
+                aria-labelledby="tap-nfc-scanner-heading"
                 initial={prefersReducedMotion ? false : { opacity: 0, y: 8 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={
@@ -1378,8 +1326,7 @@ export function TapIdExperience() {
               <motion.section
                 key="mobile-camera-scanner"
                 id="tap-camera-panel"
-                role="tabpanel"
-                aria-labelledby="tab-camera"
+                aria-labelledby="tap-camera-scanner-heading"
                 initial={prefersReducedMotion ? false : { opacity: 0, y: 8 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={
@@ -1389,26 +1336,43 @@ export function TapIdExperience() {
                 className="overflow-hidden rounded-3xl border border-zinc-200 bg-white shadow-xs"
               >
                 {/* Camera Scanner Top Header (Light High-Contrast) */}
-                <div className="flex items-center justify-between gap-2 border-b border-zinc-200 bg-zinc-50 px-4 py-3">
-                  <div className="min-w-0">
-                    <h2
-                      id="tap-camera-scanner-heading"
-                      className="truncate text-sm font-bold text-zinc-950"
+                <div className="flex items-center justify-between gap-2 border-b border-zinc-200 bg-zinc-50 px-3 py-3 sm:px-4">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleSwitchToNfc}
+                      aria-label="Back to NFC scanner"
+                      className={cn(
+                        "inline-flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-xl text-zinc-900 transition hover:bg-zinc-200/70",
+                        focusRingClasses
+                      )}
                     >
-                      HAU ID Optical Scanner
-                    </h2>
-                    <p
-                      aria-live="polite"
-                      className="mt-0.5 text-xs font-medium text-zinc-700"
-                    >
-                      {cameraVerifying
-                        ? cameraProgress || "Analyzing ID..."
-                        : cameraStatus === "live"
-                          ? "Camera live — align HAU ID in frame"
-                          : cameraStatus === "starting"
-                            ? "Starting camera..."
-                            : "Upload or enable camera"}
-                    </p>
+                      <ArrowLeft
+                        className="h-5 w-5"
+                        strokeWidth={1.5}
+                        aria-hidden="true"
+                      />
+                    </button>
+                    <div className="min-w-0">
+                      <h2
+                        id="tap-camera-scanner-heading"
+                        className="truncate text-sm font-bold text-zinc-950"
+                      >
+                        Scan HAU Student ID
+                      </h2>
+                      <p
+                        aria-live="polite"
+                        className="mt-0.5 text-xs font-medium text-zinc-700"
+                      >
+                        {cameraVerifying
+                          ? cameraProgress || "Analyzing ID..."
+                          : cameraStatus === "live"
+                            ? "Align front of HAU ID inside the frame"
+                            : cameraStatus === "starting"
+                              ? "Starting camera..."
+                              : "Enable camera or upload an ID photo"}
+                      </p>
+                    </div>
                   </div>
 
                   {cameraStatus === "live" && (
@@ -1430,8 +1394,8 @@ export function TapIdExperience() {
                   )}
                 </div>
 
-                {/* Live 3:4 Optical Viewfinder (Dark interior for optical contrast) */}
-                <div className="relative aspect-[3/4] w-full overflow-hidden bg-zinc-950">
+                {/* Live 4:5 Optical Viewfinder (fits cleanly above bottom nav) */}
+                <div className="relative aspect-[4/5] max-h-[52dvh] w-full overflow-hidden bg-zinc-950">
                   <video
                     ref={videoRef}
                     autoPlay
@@ -1443,13 +1407,13 @@ export function TapIdExperience() {
                     )}
                   />
 
-                  {/* Darkened Mask & Centered CR80 Portrait HAU ID Guide */}
+                  {/* Darkened Mask & Clean CR80 Portrait Alignment Frame */}
                   {cameraStatus === "live" && (
                     <div
                       aria-hidden="true"
                       className="pointer-events-none absolute inset-0 flex items-center justify-center"
                     >
-                      <div className="relative aspect-[54/86] w-[72%] max-w-[290px] rounded-2xl shadow-[0_0_0_9999px_rgba(9,9,11,0.58)]">
+                      <div className="relative aspect-[54/86] h-[82%] max-w-[76%] rounded-2xl shadow-[0_0_0_9999px_rgba(9,9,11,0.58)]">
                         {/* Gold Top Corner Brackets */}
                         <span className="absolute -top-0.5 -left-0.5 h-8 w-8 rounded-tl-2xl border-t-4 border-l-4 border-[#E5A823]" />
                         <span className="absolute -top-0.5 -right-0.5 h-8 w-8 rounded-tr-2xl border-t-4 border-r-4 border-[#E5A823]" />
@@ -1457,30 +1421,20 @@ export function TapIdExperience() {
                         <span className="absolute -bottom-0.5 -left-0.5 h-8 w-8 rounded-bl-2xl border-b-4 border-l-4 border-[#E11D48]" />
                         <span className="absolute -right-0.5 -bottom-0.5 h-8 w-8 rounded-br-2xl border-r-4 border-b-4 border-[#E11D48]" />
 
-                        {/* Official HAU ID Layout Guide */}
-                        <div className="absolute inset-x-0 top-0 h-[13.5%] rounded-t-2xl border-b border-[#E5A823]/60 bg-[#E5A823]/18 flex items-center justify-center px-2">
-                          <span className="text-xs font-semibold tracking-wide text-[#FEF3C7] opacity-90">
-                            HOLY ANGEL UNIVERSITY
+                        {/* Subtle High-Contrast Guide Pill */}
+                        <div className="absolute inset-x-0 top-3 flex justify-center px-2">
+                          <span className="rounded-full bg-zinc-950/80 px-3 py-1 text-[11px] font-semibold tracking-wide text-white">
+                            Front of HAU ID
                           </span>
                         </div>
 
-                        {/* Centered Portrait Box Guide */}
-                        <div className="absolute inset-x-[19%] top-[19%] h-[34%] rounded-md border border-dashed border-white/55" />
-
-                        {/* Bottom Maroon College Bar Guide */}
-                        <div className="absolute inset-x-0 bottom-0 h-[10%] rounded-b-2xl border-t border-[#E11D48]/60 bg-[#7B1113]/40" />
-
-                        {/* Animated Horizontal Laser Scan Line */}
-                        {!prefersReducedMotion && (
+                        {/* Animated Horizontal Scan Line (only while verifying) */}
+                        {cameraVerifying && !prefersReducedMotion && (
                           <motion.div
-                            initial={{ top: "14%" }}
-                            animate={{
-                              top: cameraVerifying
-                                ? ["10%", "88%", "10%"]
-                                : ["14%", "84%", "14%"],
-                            }}
+                            initial={{ top: "12%" }}
+                            animate={{ top: ["10%", "88%", "10%"] }}
                             transition={{
-                              duration: cameraVerifying ? 1.15 : 2.6,
+                              duration: 1.15,
                               repeat: Infinity,
                               ease: "easeInOut",
                             }}
@@ -1571,57 +1525,10 @@ export function TapIdExperience() {
                   )}
                 </div>
 
-                {/* Strict Rejection Alert (High-Contrast WCAG AA) */}
-                {cameraRejection && (
-                  <div
-                    role="alert"
-                    className="mx-4 mt-4 rounded-2xl border border-red-300 bg-red-50 p-4 text-left text-red-950"
-                  >
-                    <div className="flex items-start gap-2.5">
-                      <AlertTriangle
-                        className="mt-0.5 h-5 w-5 shrink-0 text-red-800"
-                        strokeWidth={1.5}
-                        aria-hidden="true"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <h3 className="text-sm font-bold text-red-950">
-                          {cameraRejection.title}
-                        </h3>
-                        <p className="mt-1 text-xs leading-relaxed text-red-950">
-                          {cameraRejection.reason}
-                        </p>
-                        {cameraRejection.failedChecks.length > 0 && (
-                          <ul className="mt-2.5 list-disc space-y-1 pl-4 text-xs text-red-950">
-                            {cameraRejection.failedChecks.map((check) => (
-                              <li key={check}>{check}</li>
-                            ))}
-                          </ul>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setCameraRejection(null)}
-                          className={cn(
-                            "mt-3 inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-red-400 bg-white px-4 text-xs font-semibold text-red-950 transition hover:bg-red-100",
-                            focusRingClasses
-                          )}
-                        >
-                          <RotateCcw
-                            className="h-3.5 w-3.5"
-                            strokeWidth={1.5}
-                            aria-hidden="true"
-                          />
-                          <span>Scan Again</span>
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
                 {/* Bottom Optical Scanner Controls (Light High-Contrast) */}
-                <div className="space-y-2.5 bg-white p-5">
+                <div className="space-y-3 bg-white p-4 pb-5">
                   <p className="text-center text-xs leading-relaxed text-zinc-700">
-                    Fit the front of an official Holy Angel University Student
-                    ID inside the frame. Other cards will be rejected.
+                    Place the front of your HAU Student ID in good lighting.
                   </p>
 
                   <div className="flex flex-col gap-2.5 pt-1">
@@ -1671,506 +1578,6 @@ export function TapIdExperience() {
                       />
                       <span>Upload ID Photo</span>
                     </button>
-                  </div>
-                </div>
-              </motion.section>
-            )}
-
-            {/* Verified Angelite Card (NFC Match or Camera Match to Seed Student) */}
-            {showResultCard && activeStudent && (
-              <motion.section
-                key={`scanned-${activeStudent.id}`}
-                aria-labelledby="tap-verified-heading"
-                initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={
-                  prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -8 }
-                }
-                transition={{ duration: prefersReducedMotion ? 0 : 0.25 }}
-                className="overflow-hidden rounded-3xl border border-zinc-200 bg-white shadow-xs"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 bg-zinc-50 px-5 py-3.5 sm:px-8">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-zinc-800">
-                    <ShieldCheck
-                      className="h-4 w-4 text-emerald-700"
-                      strokeWidth={1.5}
-                      aria-hidden="true"
-                    />
-                    <span>
-                      {cameraVerified
-                        ? "HAU ID Verified via Camera"
-                        : nfcSerialNote ?? "HAU NFC Tag Verified"}
-                    </span>
-                  </div>
-                  <span className="text-xs font-semibold text-zinc-700 tabular-nums">
-                    {cameraVerified?.studentNumber ?? activeStudent.rfidCode}
-                  </span>
-                </div>
-
-                <div className="px-5 py-8 text-center sm:px-8">
-                  <div className="relative mx-auto mb-5 h-32 w-32">
-                    <Image
-                      src={
-                        cameraVerified?.portraitDataUrl ??
-                        activeStudent.avatarUrl
-                      }
-                      alt={`${activeStudent.firstName} ${activeStudent.lastName}`}
-                      width={128}
-                      height={128}
-                      unoptimized
-                      className="h-32 w-32 rounded-full border-4 border-white object-cover shadow-md ring-2 ring-[#7B1113]/20"
-                    />
-                    {activeStudent.verifiedHau && (
-                      <span
-                        title="Verified HAU Student"
-                        className="absolute right-0.5 bottom-0.5 flex h-9 w-9 items-center justify-center rounded-full border-2 border-white bg-[#7B1113] text-white shadow-sm"
-                      >
-                        <BadgeCheck
-                          className="h-5 w-5"
-                          strokeWidth={1.5}
-                          aria-hidden="true"
-                        />
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="space-y-2">
-                    <h2
-                      id="tap-verified-heading"
-                      className="text-2xl font-bold tracking-tight text-zinc-950"
-                    >
-                      {activeStudent.firstName} {activeStudent.lastName}
-                    </h2>
-                    <p className="text-sm font-medium text-zinc-700">
-                      {activeStudent.handle} · {activeStudent.yearLevel}
-                    </p>
-
-                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-                      <span
-                        className={cn(
-                          "inline-flex items-center rounded-full border px-3 py-1 text-xs font-semibold",
-                          activeCollegeMeta?.badgeBg ??
-                            "border-zinc-200 bg-zinc-100 text-zinc-900"
-                        )}
-                      >
-                        {activeStudent.college} · {activeStudent.course}
-                      </span>
-                    </div>
-
-                    <p className="inline-flex items-center justify-center gap-1.5 pt-1 text-sm font-medium text-zinc-700">
-                      <MapPin
-                        className="h-4 w-4 text-[#7B1113]"
-                        strokeWidth={1.5}
-                        aria-hidden="true"
-                      />
-                      <span>{activeStudent.campusSpot}</span>
-                    </p>
-                  </div>
-
-                  {/* Primary Actions: Open Profile / Connect & Music Twin */}
-                  <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    {activeStudent.isOwnProfile ? (
-                      <Link
-                        href="/profile"
-                        onClick={() => playAsmrSfx("click")}
-                        className={cn(
-                          "inline-flex min-h-[48px] cursor-pointer items-center justify-center gap-2 rounded-2xl bg-[#7B1113] px-4 text-sm font-semibold text-white transition hover:bg-[#5E0D0F]",
-                          focusRingClasses
-                        )}
-                      >
-                        <BadgeCheck
-                          className="h-4 w-4"
-                          strokeWidth={1.5}
-                          aria-hidden="true"
-                        />
-                        <span>Open My Profile</span>
-                      </Link>
-                    ) : (
-                      <button
-                        type="button"
-                        aria-pressed={isConnected}
-                        onClick={() => handleToggleConnect(activeConnectKey)}
-                        className={cn(
-                          "inline-flex min-h-[48px] cursor-pointer items-center justify-center gap-2 rounded-2xl px-4 text-sm font-semibold transition",
-                          focusRingClasses,
-                          isConnected
-                            ? "border border-emerald-300 bg-emerald-50 text-emerald-900"
-                            : "bg-[#7B1113] text-white hover:bg-[#5E0D0F]"
-                        )}
-                      >
-                        {isConnected ? (
-                          <>
-                            <Check
-                              className="h-4 w-4"
-                              strokeWidth={1.5}
-                              aria-hidden="true"
-                            />
-                            <span>Connected</span>
-                          </>
-                        ) : (
-                          <>
-                            <UserPlus
-                              className="h-4 w-4"
-                              strokeWidth={1.5}
-                              aria-hidden="true"
-                            />
-                            <span>Connect</span>
-                          </>
-                        )}
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      aria-expanded={musicTwinOpen}
-                      aria-controls="tap-music-twin-panel"
-                      onClick={handleToggleMusicTwin}
-                      className={cn(
-                        "inline-flex min-h-[48px] cursor-pointer items-center justify-center gap-2 rounded-2xl border px-4 text-sm font-semibold transition",
-                        focusRingClasses,
-                        musicTwinOpen
-                          ? "border-zinc-950 bg-zinc-950 text-white"
-                          : "border-zinc-300 bg-white text-zinc-900 hover:bg-zinc-50"
-                      )}
-                    >
-                      <Music2
-                        className="h-4 w-4"
-                        strokeWidth={1.5}
-                        aria-hidden="true"
-                      />
-                      <span>Music Twin</span>
-                    </button>
-                  </div>
-
-                  {/* Collapsible Music Twin Panel */}
-                  <AnimatePresence>
-                    {musicTwinOpen && (
-                      <motion.div
-                        id="tap-music-twin-panel"
-                        initial={
-                          prefersReducedMotion
-                            ? false
-                            : { opacity: 0, height: 0, y: -6 }
-                        }
-                        animate={{ opacity: 1, height: "auto", y: 0 }}
-                        exit={
-                          prefersReducedMotion
-                            ? { opacity: 0 }
-                            : { opacity: 0, height: 0, y: -6 }
-                        }
-                        transition={{
-                          duration: prefersReducedMotion ? 0 : 0.24,
-                          ease: [0.22, 1, 0.36, 1],
-                        }}
-                        className="overflow-hidden text-left"
-                      >
-                        <div className="mt-4 rounded-2xl border border-zinc-800 bg-zinc-950 p-5 text-white">
-                          <div className="flex flex-wrap items-center justify-between gap-3">
-                            <div className="flex items-center gap-3">
-                              <span
-                                aria-hidden="true"
-                                className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/10"
-                              >
-                                <Music2
-                                  className="h-5 w-5 text-amber-300"
-                                  strokeWidth={1.5}
-                                />
-                              </span>
-                              <div>
-                                <p className="text-xs font-medium text-zinc-300">
-                                  Music Twin Score
-                                </p>
-                                <p className="text-lg font-bold text-white tabular-nums">
-                                  {activeStudent.musicMatchPercent > 0
-                                    ? `${activeStudent.musicMatchPercent}% Match`
-                                    : "Set up Music Card"}
-                                </p>
-                              </div>
-                            </div>
-
-                            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/35 bg-emerald-500/20 px-3 py-1 text-xs font-semibold text-emerald-200">
-                              <SpotifyIcon className="h-3.5 w-3.5" />
-                              <span>Spotify</span>
-                            </span>
-                          </div>
-
-                          {activeStudent.musicMatchPercent > 0 && (
-                            <div
-                              role="progressbar"
-                              aria-valuenow={activeStudent.musicMatchPercent}
-                              aria-valuemin={0}
-                              aria-valuemax={100}
-                              aria-label="Music Twin compatibility"
-                              className="mt-4 h-2 w-full overflow-hidden rounded-full bg-white/15"
-                            >
-                              <motion.div
-                                initial={
-                                  prefersReducedMotion ? false : { width: 0 }
-                                }
-                                animate={{
-                                  width: `${activeStudent.musicMatchPercent}%`,
-                                }}
-                                transition={{
-                                  duration: prefersReducedMotion ? 0 : 0.5,
-                                  ease: [0.22, 1, 0.36, 1],
-                                }}
-                                className="h-full rounded-full bg-amber-300"
-                              />
-                            </div>
-                          )}
-
-                          <div className="mt-4 space-y-3">
-                            <div>
-                              <p className="text-xs font-medium text-zinc-300">
-                                Shared Track on Repeat
-                              </p>
-                              <p className="mt-1 flex items-center gap-1.5 text-sm font-semibold text-white">
-                                <Music2
-                                  className="h-4 w-4 text-amber-300"
-                                  strokeWidth={1.5}
-                                  aria-hidden="true"
-                                />
-                                <span>{activeStudent.sharedTrack}</span>
-                              </p>
-                            </div>
-
-                            <div>
-                              <p className="text-xs font-medium text-zinc-300">
-                                Shared Artists
-                              </p>
-                              <div className="mt-1.5 flex flex-wrap gap-2">
-                                {activeStudent.sharedArtists.map((artist) => (
-                                  <span
-                                    key={artist}
-                                    className="rounded-full border border-white/20 bg-white/10 px-3 py-1 text-xs font-medium text-white"
-                                  >
-                                    {artist}
-                                  </span>
-                                ))}
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-white/15 pt-3.5">
-                            <span className="text-xs text-zinc-300">
-                              Explore full shared playlists
-                            </span>
-                            <Link
-                              href="/music"
-                              onClick={() => playAsmrSfx("click")}
-                              className="inline-flex min-h-[44px] cursor-pointer items-center gap-1 text-xs font-semibold text-amber-300 transition hover:text-amber-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300"
-                            >
-                              <span>Open Music Twin</span>
-                              <ArrowRight
-                                className="h-3.5 w-3.5"
-                                strokeWidth={1.5}
-                                aria-hidden="true"
-                              />
-                            </Link>
-                          </div>
-                        </div>
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
-
-                  <p className="mt-5 text-sm leading-relaxed text-zinc-700">
-                    {activeStudent.bio}
-                  </p>
-
-                  <div className="mt-3 flex flex-wrap justify-center gap-2">
-                    {activeStudent.interests.map((interest) => (
-                      <span
-                        key={interest}
-                        className="rounded-full border border-zinc-200 bg-zinc-50 px-3 py-1 text-xs font-medium text-zinc-800"
-                      >
-                        {interest}
-                      </span>
-                    ))}
-                  </div>
-
-                  {/* Bottom Actions */}
-                  <div className="mt-7 flex flex-col gap-3 border-t border-zinc-200 pt-6 sm:flex-row">
-                    {!activeStudent.isOwnProfile && (
-                      <Link
-                        href="/messages"
-                        onClick={() => playAsmrSfx("click")}
-                        className={cn(
-                          "inline-flex min-h-[48px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-2xl border border-zinc-300 bg-white px-4 text-sm font-semibold text-zinc-900 transition hover:bg-zinc-50",
-                          focusRingClasses
-                        )}
-                      >
-                        <MessageCircle
-                          className="h-4 w-4"
-                          strokeWidth={1.5}
-                          aria-hidden="true"
-                        />
-                        <span>Message {activeStudent.firstName}</span>
-                      </Link>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={handleResetScanner}
-                      className={cn(
-                        "inline-flex min-h-[48px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-2xl border border-[#7B1113]/30 bg-[#7B1113]/8 px-4 text-sm font-semibold text-[#7B1113] transition hover:bg-[#7B1113]/15",
-                        focusRingClasses
-                      )}
-                    >
-                      <RotateCcw
-                        className="h-4 w-4"
-                        strokeWidth={1.5}
-                        aria-hidden="true"
-                      />
-                      <span>Scan Another</span>
-                    </button>
-                  </div>
-                </div>
-              </motion.section>
-            )}
-
-            {/* Verified Physical HAU Student ID Card (OCR Accepted, Not in Seed List) */}
-            {showResultCard && !activeStudent && cameraVerified && (
-              <motion.section
-                key="camera-verified-card"
-                aria-labelledby="tap-camera-verified-heading"
-                initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={
-                  prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -8 }
-                }
-                transition={{ duration: prefersReducedMotion ? 0 : 0.25 }}
-                className="overflow-hidden rounded-3xl border border-zinc-200 bg-white shadow-xs"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 bg-zinc-50 px-5 py-3.5">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-zinc-900">
-                    <ShieldCheck
-                      className="h-4 w-4 text-emerald-700"
-                      strokeWidth={1.5}
-                      aria-hidden="true"
-                    />
-                    <span>Official HAU Student ID Verified</span>
-                  </div>
-                  {cameraVerified.studentNumber && (
-                    <span className="text-xs font-semibold text-zinc-700 tabular-nums">
-                      {cameraVerified.studentNumber}
-                    </span>
-                  )}
-                </div>
-
-                <div className="px-5 py-8 text-center">
-                  <div className="relative mx-auto mb-5 h-32 w-32">
-                    <Image
-                      src={cameraVerified.portraitDataUrl}
-                      alt={cameraVerified.studentName}
-                      width={128}
-                      height={128}
-                      unoptimized
-                      className="h-32 w-32 rounded-full border-4 border-white object-cover shadow-md ring-2 ring-[#7B1113]/20"
-                    />
-                    <span
-                      title="Verified HAU Student ID"
-                      className="absolute right-0.5 bottom-0.5 flex h-9 w-9 items-center justify-center rounded-full border-2 border-white bg-[#7B1113] text-white shadow-sm"
-                    >
-                      <BadgeCheck
-                        className="h-5 w-5"
-                        strokeWidth={1.5}
-                        aria-hidden="true"
-                      />
-                    </span>
-                  </div>
-
-                  <h2
-                    id="tap-camera-verified-heading"
-                    className="text-2xl font-bold tracking-tight text-zinc-950"
-                  >
-                    {cameraVerified.studentName}
-                  </h2>
-
-                  {cameraVerified.studentNumber && (
-                    <p className="mt-1.5 text-sm font-semibold text-zinc-700 tabular-nums">
-                      Student ID: {cameraVerified.studentNumber}
-                    </p>
-                  )}
-
-                  <div className="mt-3 flex justify-center">
-                    <span
-                      className={cn(
-                        "inline-flex items-center rounded-full border px-3 py-1 text-xs font-semibold",
-                        activeCollegeMeta?.badgeBg ??
-                          "border-zinc-200 bg-zinc-100 text-zinc-900"
-                      )}
-                    >
-                      {cameraCollegeLabel}
-                    </span>
-                  </div>
-
-                  <div className="mt-7 flex flex-col gap-3 border-t border-zinc-200 pt-6">
-                    <button
-                      type="button"
-                      aria-pressed={isConnected}
-                      onClick={() => handleToggleConnect(activeConnectKey)}
-                      className={cn(
-                        "inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-2xl px-4 text-sm font-semibold transition",
-                        focusRingClasses,
-                        isConnected
-                          ? "border border-emerald-300 bg-emerald-50 text-emerald-900"
-                          : "bg-[#7B1113] text-white hover:bg-[#5E0D0F]"
-                      )}
-                    >
-                      {isConnected ? (
-                        <>
-                          <Check
-                            className="h-4 w-4"
-                            strokeWidth={1.5}
-                            aria-hidden="true"
-                          />
-                          <span>Connected</span>
-                        </>
-                      ) : (
-                        <>
-                          <UserPlus
-                            className="h-4 w-4"
-                            strokeWidth={1.5}
-                            aria-hidden="true"
-                          />
-                          <span>Connect</span>
-                        </>
-                      )}
-                    </button>
-
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <Link
-                        href="/messages"
-                        onClick={() => playAsmrSfx("click")}
-                        className={cn(
-                          "inline-flex min-h-[48px] cursor-pointer items-center justify-center gap-2 rounded-2xl border border-zinc-300 bg-white px-4 text-sm font-semibold text-zinc-900 transition hover:bg-zinc-50",
-                          focusRingClasses
-                        )}
-                      >
-                        <MessageCircle
-                          className="h-4 w-4"
-                          strokeWidth={1.5}
-                          aria-hidden="true"
-                        />
-                        <span>Message</span>
-                      </Link>
-
-                      <button
-                        type="button"
-                        onClick={handleResetScanner}
-                        className={cn(
-                          "inline-flex min-h-[48px] cursor-pointer items-center justify-center gap-2 rounded-2xl border border-[#7B1113]/30 bg-[#7B1113]/8 px-4 text-sm font-semibold text-[#7B1113] transition hover:bg-[#7B1113]/15",
-                          focusRingClasses
-                        )}
-                      >
-                        <RotateCcw
-                          className="h-4 w-4"
-                          strokeWidth={1.5}
-                          aria-hidden="true"
-                        />
-                        <span>Scan Another ID</span>
-                      </button>
-                    </div>
                   </div>
                 </div>
               </motion.section>
@@ -2316,113 +1723,881 @@ export function TapIdExperience() {
         </div>
       )}
 
-      {/* NFC Exception Modal (unsupported browser or runtime NFC error) */}
+      {/* Full-Screen Verified Profile, NFC Exception & Camera Rejection Overlays */}
       {env.hydrated && typeof document !== "undefined"
         ? createPortal(
-            <AnimatePresence>
-              {activeNfcModal && (
-                <motion.div
-                  key="nfc-exception-backdrop"
-                  initial={prefersReducedMotion ? false : { opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: prefersReducedMotion ? 0 : 0.18 }}
-                  onClick={handleCloseNfcModal}
-                  className="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
-                >
+            <>
+              <AnimatePresence>
+                {isFullScreenProfileOpen && (
                   <motion.div
+                    key={
+                      activeStudent
+                        ? `fullscreen-student-${activeStudent.id}`
+                        : `fullscreen-camera-${cameraVerified?.studentNumber ?? "verified"}`
+                    }
                     role="dialog"
                     aria-modal="true"
-                    aria-labelledby="nfc-exception-heading"
-                    aria-describedby="nfc-exception-desc"
+                    aria-labelledby={
+                      activeStudent
+                        ? "tap-verified-heading"
+                        : "tap-camera-verified-heading"
+                    }
                     initial={
                       prefersReducedMotion
                         ? false
-                        : { opacity: 0, scale: 0.95, y: 8 }
+                        : { opacity: 0, y: 28, scale: 0.985 }
                     }
-                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
                     exit={
                       prefersReducedMotion
                         ? { opacity: 0 }
-                        : { opacity: 0, scale: 0.96, y: 6 }
+                        : { opacity: 0, y: 20, scale: 0.985 }
                     }
-                    transition={{ duration: prefersReducedMotion ? 0 : 0.2 }}
-                    onClick={(event) => event.stopPropagation()}
-                    className="relative max-h-[calc(100dvh-2rem)] w-full max-w-[min(24rem,calc(100vw-2rem))] overflow-y-auto rounded-3xl border border-zinc-200 bg-white p-5 text-center shadow-2xl sm:p-6"
+                    transition={
+                      prefersReducedMotion
+                        ? { duration: 0 }
+                        : { type: "spring", stiffness: 320, damping: 30 }
+                    }
+                    className="fixed inset-0 z-[75] overflow-y-auto overscroll-contain bg-white text-zinc-950"
                   >
-                    <button
-                      type="button"
-                      onClick={handleCloseNfcModal}
-                      aria-label="Close dialog"
-                      className={cn(
-                        "absolute top-3 right-3 inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full text-zinc-700 transition hover:bg-zinc-100 hover:text-zinc-950",
-                        focusRingClasses
-                      )}
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none fixed inset-x-0 top-0 h-72 bg-[radial-gradient(ellipse_at_top,rgba(123,17,19,0.09),transparent_68%)]"
+                    />
+
+                    <div className="relative z-10 mx-auto flex min-h-dvh w-full max-w-md flex-col px-5 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1.25rem,env(safe-area-inset-bottom))]">
+                      {/* Top Bar: Verified Status / Back (left) + ID Tag (right) */}
+                      <header className="flex items-center justify-between gap-3 py-1">
+                        <button
+                          type="button"
+                          onClick={handleResetScanner}
+                          aria-label="Back to scanner"
+                          className={cn(
+                            "inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-full pr-3 pl-2 text-xs font-semibold text-zinc-800 transition hover:bg-zinc-100",
+                            focusRingClasses
+                          )}
+                        >
+                          <ArrowLeft
+                            className="h-4 w-4 text-zinc-900"
+                            strokeWidth={1.75}
+                            aria-hidden="true"
+                          />
+                          <ShieldCheck
+                            className="h-4 w-4 text-emerald-700"
+                            strokeWidth={1.75}
+                            aria-hidden="true"
+                          />
+                          <span className="truncate">
+                            {activeStudent
+                              ? activeStudent.isOwnProfile
+                                ? "Your HAU ID"
+                                : "Verified"
+                              : "Verified ID"}
+                          </span>
+                        </button>
+
+                        {(cameraVerified?.studentNumber ??
+                          activeStudent?.rfidCode) && (
+                          <span
+                            aria-label="Student ID tag"
+                            className="inline-flex max-w-[55%] items-center rounded-full border border-zinc-200 bg-zinc-50 px-3 py-1.5 text-xs font-semibold text-zinc-900 tabular-nums"
+                          >
+                            <span className="truncate">
+                              {cameraVerified?.studentNumber ??
+                                activeStudent?.rfidCode}
+                            </span>
+                          </span>
+                        )}
+                      </header>
+
+                      {/* Centered Profile Content */}
+                      <main className="flex flex-1 flex-col items-center justify-center py-5 text-center">
+                        {/* Hero Avatar with Subtle Verified Halo Pulse */}
+                        <motion.div
+                          initial={
+                            prefersReducedMotion
+                              ? false
+                              : { opacity: 0, scale: 0.86 }
+                          }
+                          animate={{ opacity: 1, scale: 1 }}
+                          transition={
+                            prefersReducedMotion
+                              ? { duration: 0 }
+                              : {
+                                  type: "spring",
+                                  stiffness: 360,
+                                  damping: 26,
+                                  delay: 0.06,
+                                }
+                          }
+                          className="relative mx-auto h-32 w-32 sm:h-36 sm:w-36"
+                        >
+                          {!prefersReducedMotion && (
+                            <motion.span
+                              aria-hidden="true"
+                              initial={{ opacity: 0.45, scale: 1 }}
+                              animate={{
+                                opacity: [0.45, 0],
+                                scale: [1, 1.3],
+                              }}
+                              transition={{
+                                duration: 2.2,
+                                repeat: Infinity,
+                                ease: "easeOut",
+                              }}
+                              className="pointer-events-none absolute inset-0 rounded-full border-2 border-[#7B1113]/35"
+                            />
+                          )}
+                          <Image
+                            src={
+                              cameraVerified?.portraitDataUrl ??
+                              activeStudent?.avatarUrl ??
+                              DEMO_USER_PROFILE.avatarUrl
+                            }
+                            alt={
+                              activeStudent
+                                ? `${activeStudent.firstName} ${activeStudent.lastName}`
+                                : cameraVerified?.studentName ?? "Verified Angelite"
+                            }
+                            width={144}
+                            height={144}
+                            unoptimized
+                            className="relative h-32 w-32 rounded-full border-4 border-white object-cover shadow-lg ring-2 ring-[#7B1113]/20 sm:h-36 sm:w-36"
+                          />
+                          {(activeStudent?.verifiedHau ??
+                            Boolean(cameraVerified)) && (
+                            <span
+                              title="Verified HAU Student"
+                              className="absolute right-1 bottom-1 flex h-9 w-9 items-center justify-center rounded-full border-2 border-white bg-[#7B1113] text-white shadow-sm"
+                            >
+                              <BadgeCheck
+                                className="h-5 w-5"
+                                strokeWidth={1.5}
+                                aria-hidden="true"
+                              />
+                            </span>
+                          )}
+                        </motion.div>
+
+                        {/* Identity Stack */}
+                        <motion.div
+                          initial={
+                            prefersReducedMotion ? false : { opacity: 0, y: 12 }
+                          }
+                          animate={{ opacity: 1, y: 0 }}
+                          transition={
+                            prefersReducedMotion
+                              ? { duration: 0 }
+                              : {
+                                  duration: 0.28,
+                                  delay: 0.12,
+                                  ease: [0.22, 1, 0.36, 1],
+                                }
+                          }
+                          className="mt-5 w-full space-y-2"
+                        >
+                          <h1
+                            id={
+                              activeStudent
+                                ? "tap-verified-heading"
+                                : "tap-camera-verified-heading"
+                            }
+                            className="text-2xl font-bold tracking-tight text-zinc-950 sm:text-3xl"
+                          >
+                            {activeStudent
+                              ? `${activeStudent.firstName} ${activeStudent.lastName}`
+                              : cameraVerified?.studentName}
+                          </h1>
+
+                          {activeStudent ? (
+                            <p className="text-sm font-medium text-zinc-700">
+                              <Link
+                                href={profileHrefFromHandle(activeStudent.handle)}
+                                onClick={() => playAsmrSfx("tap")}
+                                className="hover:text-[#7B1113] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                              >
+                                {activeStudent.handle}
+                              </Link>{" "}
+                              · {activeStudent.yearLevel}
+                            </p>
+                          ) : (
+                            cameraVerified?.studentNumber && (
+                              <p className="text-sm font-semibold text-zinc-700 tabular-nums">
+                                Student ID: {cameraVerified.studentNumber}
+                              </p>
+                            )
+                          )}
+
+                          <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5">
+                            <span
+                              className={cn(
+                                "inline-flex items-center rounded-full border px-3.5 py-1 text-xs font-semibold",
+                                activeCollegeMeta?.badgeBg ??
+                                  "border-zinc-200 bg-zinc-100 text-zinc-900"
+                              )}
+                            >
+                              {activeStudent
+                                ? `${activeStudent.college} · ${activeStudent.course}`
+                                : cameraCollegeLabel}
+                            </span>
+                          </div>
+
+                          {activeStudent && (
+                            <p className="inline-flex items-center justify-center gap-1.5 pt-0.5 text-sm font-medium text-zinc-700">
+                              <MapPin
+                                className="h-4 w-4 text-[#7B1113]"
+                                strokeWidth={1.5}
+                                aria-hidden="true"
+                              />
+                              <span>{activeStudent.campusSpot}</span>
+                            </p>
+                          )}
+
+                          {!activeStudent && nfcSerialNote && (
+                            <p className="text-xs font-medium text-zinc-600">
+                              {nfcSerialNote}
+                            </p>
+                          )}
+                        </motion.div>
+
+                        {/* Two Stacked Full-Width Pill Buttons */}
+                        <motion.div
+                          initial={
+                            prefersReducedMotion ? false : { opacity: 0, y: 12 }
+                          }
+                          animate={{ opacity: 1, y: 0 }}
+                          transition={
+                            prefersReducedMotion
+                              ? { duration: 0 }
+                              : {
+                                  duration: 0.28,
+                                  delay: 0.18,
+                                  ease: [0.22, 1, 0.36, 1],
+                                }
+                          }
+                          className="mt-7 w-full space-y-3"
+                        >
+                          {activeStudent ? (
+                            <>
+                              {activeStudent.isOwnProfile ? (
+                                <Link
+                                  href="/profile"
+                                  onClick={() => playAsmrSfx("click")}
+                                  className={cn(
+                                    "inline-flex min-h-[52px] w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-[#7B1113] px-5 text-sm font-semibold text-white shadow-xs transition hover:bg-[#5E0D0F]",
+                                    focusRingClasses
+                                  )}
+                                >
+                                  <BadgeCheck
+                                    className="h-4 w-4"
+                                    strokeWidth={1.5}
+                                    aria-hidden="true"
+                                  />
+                                  <span>Open My Profile</span>
+                                </Link>
+                              ) : (
+                                <button
+                                  type="button"
+                                  aria-pressed={isConnected}
+                                  onClick={() =>
+                                    handleToggleConnect(activeConnectKey)
+                                  }
+                                  className={cn(
+                                    "inline-flex min-h-[52px] w-full cursor-pointer items-center justify-center gap-2 rounded-full px-5 text-sm font-semibold transition",
+                                    focusRingClasses,
+                                    isConnected
+                                      ? "border border-emerald-300 bg-emerald-50 text-emerald-900"
+                                      : "bg-[#7B1113] text-white shadow-xs hover:bg-[#5E0D0F]"
+                                  )}
+                                >
+                                  {isConnected ? (
+                                    <>
+                                      <Check
+                                        className="h-4 w-4"
+                                        strokeWidth={1.75}
+                                        aria-hidden="true"
+                                      />
+                                      <span>Connected</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <UserPlus
+                                        className="h-4 w-4"
+                                        strokeWidth={1.5}
+                                        aria-hidden="true"
+                                      />
+                                      <span>Connect</span>
+                                    </>
+                                  )}
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
+                                aria-expanded={musicTwinOpen}
+                                aria-controls="tap-music-twin-panel"
+                                onClick={handleToggleMusicTwin}
+                                className={cn(
+                                  "inline-flex min-h-[52px] w-full cursor-pointer items-center justify-center gap-2 rounded-full border px-5 text-sm font-semibold transition",
+                                  focusRingClasses,
+                                  musicTwinOpen
+                                    ? "border-zinc-950 bg-zinc-950 text-white"
+                                    : "border-zinc-300 bg-white text-zinc-900 hover:bg-zinc-50"
+                                )}
+                              >
+                                <Music2
+                                  className="h-4 w-4"
+                                  strokeWidth={1.5}
+                                  aria-hidden="true"
+                                />
+                                <span>Music Twin</span>
+                              </button>
+
+                              {/* Collapsible Music Twin Panel */}
+                              <AnimatePresence>
+                                {musicTwinOpen && (
+                                  <motion.div
+                                    id="tap-music-twin-panel"
+                                    initial={
+                                      prefersReducedMotion
+                                        ? false
+                                        : { opacity: 0, height: 0, y: -6 }
+                                    }
+                                    animate={{
+                                      opacity: 1,
+                                      height: "auto",
+                                      y: 0,
+                                    }}
+                                    exit={
+                                      prefersReducedMotion
+                                        ? { opacity: 0 }
+                                        : { opacity: 0, height: 0, y: -6 }
+                                    }
+                                    transition={{
+                                      duration: prefersReducedMotion ? 0 : 0.24,
+                                      ease: [0.22, 1, 0.36, 1],
+                                    }}
+                                    className="overflow-hidden text-left"
+                                  >
+                                    <div className="mt-1 rounded-2xl border border-zinc-800 bg-zinc-950 p-5 text-white">
+                                      <div className="flex flex-wrap items-center justify-between gap-3">
+                                        <div className="flex items-center gap-3">
+                                          <span
+                                            aria-hidden="true"
+                                            className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/10"
+                                          >
+                                            <Music2
+                                              className="h-5 w-5 text-amber-300"
+                                              strokeWidth={1.5}
+                                            />
+                                          </span>
+                                          <div>
+                                            <p className="text-xs font-medium text-zinc-300">
+                                              Music Twin Score
+                                            </p>
+                                            <p className="text-lg font-bold text-white tabular-nums">
+                                              {activeStudent.musicMatchPercent >
+                                              0
+                                                ? `${activeStudent.musicMatchPercent}% Match`
+                                                : "Set up Music Card"}
+                                            </p>
+                                          </div>
+                                        </div>
+
+                                        <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/35 bg-emerald-500/20 px-3 py-1 text-xs font-semibold text-emerald-200">
+                                          <SpotifyIcon className="h-3.5 w-3.5" />
+                                          <span>Spotify</span>
+                                        </span>
+                                      </div>
+
+                                      {activeStudent.musicMatchPercent > 0 && (
+                                        <div
+                                          role="progressbar"
+                                          aria-valuenow={
+                                            activeStudent.musicMatchPercent
+                                          }
+                                          aria-valuemin={0}
+                                          aria-valuemax={100}
+                                          aria-label="Music Twin compatibility"
+                                          className="mt-4 h-2 w-full overflow-hidden rounded-full bg-white/15"
+                                        >
+                                          <motion.div
+                                            initial={
+                                              prefersReducedMotion
+                                                ? false
+                                                : { width: 0 }
+                                            }
+                                            animate={{
+                                              width: `${activeStudent.musicMatchPercent}%`,
+                                            }}
+                                            transition={{
+                                              duration: prefersReducedMotion
+                                                ? 0
+                                                : 0.5,
+                                              ease: [0.22, 1, 0.36, 1],
+                                            }}
+                                            className="h-full rounded-full bg-amber-300"
+                                          />
+                                        </div>
+                                      )}
+
+                                      <div className="mt-4 space-y-3">
+                                        <div>
+                                          <p className="text-xs font-medium text-zinc-300">
+                                            Shared Track on Repeat
+                                          </p>
+                                          <p className="mt-1 flex items-center gap-1.5 text-sm font-semibold text-white">
+                                            <Music2
+                                              className="h-4 w-4 text-amber-300"
+                                              strokeWidth={1.5}
+                                              aria-hidden="true"
+                                            />
+                                            <span>
+                                              {activeStudent.sharedTrack}
+                                            </span>
+                                          </p>
+                                        </div>
+
+                                        <div>
+                                          <p className="text-xs font-medium text-zinc-300">
+                                            Shared Artists
+                                          </p>
+                                          <div className="mt-1.5 flex flex-wrap gap-2">
+                                            {activeStudent.sharedArtists.map(
+                                              (artist) => (
+                                                <span
+                                                  key={artist}
+                                                  className="rounded-full border border-white/20 bg-white/10 px-3 py-1 text-xs font-medium text-white"
+                                                >
+                                                  {artist}
+                                                </span>
+                                              )
+                                            )}
+                                          </div>
+                                        </div>
+                                      </div>
+
+                                      <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-white/15 pt-3.5">
+                                        <span className="text-xs text-zinc-300">
+                                          Explore full shared playlists
+                                        </span>
+                                        <Link
+                                          href="/music"
+                                          onClick={() => playAsmrSfx("click")}
+                                          className="inline-flex min-h-[44px] cursor-pointer items-center gap-1 text-xs font-semibold text-amber-300 transition hover:text-amber-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300"
+                                        >
+                                          <span>Open Music Twin</span>
+                                          <ArrowRight
+                                            className="h-3.5 w-3.5"
+                                            strokeWidth={1.5}
+                                            aria-hidden="true"
+                                          />
+                                        </Link>
+                                      </div>
+                                    </div>
+                                  </motion.div>
+                                )}
+                              </AnimatePresence>
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                aria-pressed={isConnected}
+                                onClick={() =>
+                                  handleToggleConnect(activeConnectKey)
+                                }
+                                className={cn(
+                                  "inline-flex min-h-[52px] w-full cursor-pointer items-center justify-center gap-2 rounded-full px-5 text-sm font-semibold transition",
+                                  focusRingClasses,
+                                  isConnected
+                                    ? "border border-emerald-300 bg-emerald-50 text-emerald-900"
+                                    : "bg-[#7B1113] text-white shadow-xs hover:bg-[#5E0D0F]"
+                                )}
+                              >
+                                {isConnected ? (
+                                  <>
+                                    <Check
+                                      className="h-4 w-4"
+                                      strokeWidth={1.75}
+                                      aria-hidden="true"
+                                    />
+                                    <span>Connected</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <UserPlus
+                                      className="h-4 w-4"
+                                      strokeWidth={1.5}
+                                      aria-hidden="true"
+                                    />
+                                    <span>Connect</span>
+                                  </>
+                                )}
+                              </button>
+
+                              <Link
+                                href="/messages"
+                                onClick={() => playAsmrSfx("click")}
+                                className={cn(
+                                  "inline-flex min-h-[52px] w-full cursor-pointer items-center justify-center gap-2 rounded-full border border-zinc-300 bg-white px-5 text-sm font-semibold text-zinc-950 transition hover:bg-zinc-50",
+                                  focusRingClasses
+                                )}
+                              >
+                                <MessageCircle
+                                  className="h-4 w-4"
+                                  strokeWidth={1.5}
+                                  aria-hidden="true"
+                                />
+                                <span>Message</span>
+                              </Link>
+                            </>
+                          )}
+                        </motion.div>
+
+                        {/* Bio & Interest Pills */}
+                        {activeStudent && (
+                          <motion.div
+                            initial={
+                              prefersReducedMotion
+                                ? false
+                                : { opacity: 0, y: 10 }
+                            }
+                            animate={{ opacity: 1, y: 0 }}
+                            transition={
+                              prefersReducedMotion
+                                ? { duration: 0 }
+                                : {
+                                    duration: 0.28,
+                                    delay: 0.24,
+                                    ease: [0.22, 1, 0.36, 1],
+                                  }
+                            }
+                            className="mt-6 w-full space-y-3"
+                          >
+                            <p className="mx-auto max-w-xs text-sm leading-relaxed text-zinc-700">
+                              {activeStudent.bio}
+                            </p>
+
+                            {activeStudent.interests.length > 0 && (
+                              <div className="flex flex-wrap justify-center gap-2">
+                                {activeStudent.interests.map((interest) => (
+                                  <span
+                                    key={interest}
+                                    className="rounded-full border border-zinc-200 bg-zinc-50 px-3 py-1 text-xs font-medium text-zinc-800"
+                                  >
+                                    {interest}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </motion.div>
+                        )}
+                      </main>
+
+                      {/* Bottom Action Bar */}
+                      <motion.div
+                        initial={
+                          prefersReducedMotion ? false : { opacity: 0, y: 8 }
+                        }
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={
+                          prefersReducedMotion
+                            ? { duration: 0 }
+                            : {
+                                duration: 0.26,
+                                delay: 0.28,
+                                ease: [0.22, 1, 0.36, 1],
+                              }
+                        }
+                        className="mt-auto pt-4"
+                      >
+                        {activeStudent && !activeStudent.isOwnProfile ? (
+                          <div className="grid grid-cols-2 gap-2.5">
+                            <Link
+                              href="/messages"
+                              onClick={() => playAsmrSfx("click")}
+                              className={cn(
+                                "inline-flex min-h-[52px] cursor-pointer items-center justify-center gap-2 rounded-full border border-zinc-300 bg-white px-4 text-sm font-semibold text-zinc-950 transition hover:bg-zinc-50",
+                                focusRingClasses
+                              )}
+                            >
+                              <MessageCircle
+                                className="h-4 w-4 shrink-0"
+                                strokeWidth={1.5}
+                                aria-hidden="true"
+                              />
+                              <span className="truncate">
+                                Message {activeStudent.firstName}
+                              </span>
+                            </Link>
+
+                            <button
+                              type="button"
+                              onClick={handleResetScanner}
+                              className={cn(
+                                "inline-flex min-h-[52px] cursor-pointer items-center justify-center gap-2 rounded-full border border-[#7B1113]/30 bg-[#7B1113]/8 px-4 text-sm font-semibold text-[#7B1113] transition hover:bg-[#7B1113]/15",
+                                focusRingClasses
+                              )}
+                            >
+                              <RotateCcw
+                                className="h-4 w-4 shrink-0"
+                                strokeWidth={1.5}
+                                aria-hidden="true"
+                              />
+                              <span>Scan Another</span>
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={handleResetScanner}
+                            className={cn(
+                              "inline-flex min-h-[52px] w-full cursor-pointer items-center justify-center gap-2 rounded-full border border-[#7B1113]/30 bg-[#7B1113]/8 px-5 text-sm font-semibold text-[#7B1113] transition hover:bg-[#7B1113]/15",
+                              focusRingClasses
+                            )}
+                          >
+                            <RotateCcw
+                              className="h-4 w-4"
+                              strokeWidth={1.5}
+                              aria-hidden="true"
+                            />
+                            <span>Scan Another</span>
+                          </button>
+                        )}
+                      </motion.div>
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
+              <AnimatePresence>
+                {activeNfcModal && (
+                  <motion.div
+                    key="nfc-exception-backdrop"
+                    initial={prefersReducedMotion ? false : { opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    transition={{ duration: prefersReducedMotion ? 0 : 0.18 }}
+                    onClick={handleCloseNfcModal}
+                    className="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+                  >
+                    <motion.div
+                      role="dialog"
+                      aria-modal="true"
+                      aria-labelledby="nfc-exception-heading"
+                      aria-describedby="nfc-exception-desc"
+                      initial={
+                        prefersReducedMotion
+                          ? false
+                          : { opacity: 0, scale: 0.95, y: 8 }
+                      }
+                      animate={{ opacity: 1, scale: 1, y: 0 }}
+                      exit={
+                        prefersReducedMotion
+                          ? { opacity: 0 }
+                          : { opacity: 0, scale: 0.96, y: 6 }
+                      }
+                      transition={{ duration: prefersReducedMotion ? 0 : 0.2 }}
+                      onClick={(event) => event.stopPropagation()}
+                      className="relative max-h-[calc(100dvh-2rem)] w-full max-w-[min(24rem,calc(100vw-2rem))] overflow-y-auto rounded-3xl border border-zinc-200 bg-white p-5 text-center shadow-2xl sm:p-6"
                     >
-                      <X
-                        className="h-5 w-5"
-                        strokeWidth={1.5}
-                        aria-hidden="true"
-                      />
-                    </button>
-
-                    <SadIllustration className="mx-auto mt-2 h-24 w-auto text-zinc-950" />
-
-                    <h2
-                      id="nfc-exception-heading"
-                      className="mt-4 text-xl font-bold tracking-tight text-zinc-950"
-                    >
-                      {activeNfcModal.title}
-                    </h2>
-
-                    <p className="mt-2 inline-flex items-center justify-center gap-1.5 text-sm font-medium text-[#7B1113]">
-                      <WifiOff
-                        className="h-4 w-4"
-                        strokeWidth={1.5}
-                        aria-hidden="true"
-                      />
-                      <span>Web NFC unavailable</span>
-                    </p>
-
-                    <p
-                      id="nfc-exception-desc"
-                      className="mt-3 text-sm leading-relaxed text-zinc-700"
-                    >
-                      {activeNfcModal.message}
-                    </p>
-
-                    <div className="mt-6 flex flex-col gap-2.5">
                       <button
                         type="button"
-                        onClick={handleSwitchToCamera}
+                        onClick={handleCloseNfcModal}
+                        aria-label="Close dialog"
                         className={cn(
-                          "inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-[#7B1113] px-5 text-sm font-semibold text-white transition hover:bg-[#5E0D0F]",
+                          "absolute top-3 right-3 inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full text-zinc-700 transition hover:bg-zinc-100 hover:text-zinc-950",
                           focusRingClasses
                         )}
                       >
-                        <Camera
+                        <X
+                          className="h-5 w-5"
+                          strokeWidth={1.5}
+                          aria-hidden="true"
+                        />
+                      </button>
+
+                      <SadIllustration className="mx-auto mt-2 h-24 w-auto text-zinc-950" />
+
+                      <h2
+                        id="nfc-exception-heading"
+                        className="mt-4 text-xl font-bold tracking-tight text-zinc-950"
+                      >
+                        {activeNfcModal.title}
+                      </h2>
+
+                      <p className="mt-2 inline-flex items-center justify-center gap-1.5 text-sm font-medium text-[#7B1113]">
+                        <WifiOff
                           className="h-4 w-4"
                           strokeWidth={1.5}
                           aria-hidden="true"
                         />
-                        <span>Use Camera Scan Instead</span>
-                      </button>
+                        <span>Web NFC unavailable</span>
+                      </p>
 
+                      <p
+                        id="nfc-exception-desc"
+                        className="mt-3 text-sm leading-relaxed text-zinc-700"
+                      >
+                        {activeNfcModal.message}
+                      </p>
+
+                      <div className="mt-6 flex flex-col gap-2.5">
+                        <button
+                          type="button"
+                          onClick={handleSwitchToCamera}
+                          className={cn(
+                            "inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-[#7B1113] px-5 text-sm font-semibold text-white transition hover:bg-[#5E0D0F]",
+                            focusRingClasses
+                          )}
+                        >
+                          <Camera
+                            className="h-4 w-4"
+                            strokeWidth={1.5}
+                            aria-hidden="true"
+                          />
+                          <span>Use Camera Scan Instead</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={handleCloseNfcModal}
+                          className={cn(
+                            "inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center rounded-full border border-zinc-400 bg-white px-5 text-sm font-semibold text-zinc-950 transition hover:bg-zinc-50",
+                            focusRingClasses
+                          )}
+                        >
+                          Close
+                        </button>
+                      </div>
+                    </motion.div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
+              <AnimatePresence>
+                {cameraRejection && (
+                  <motion.div
+                    key="camera-rejection-backdrop"
+                    initial={prefersReducedMotion ? false : { opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    transition={{ duration: prefersReducedMotion ? 0 : 0.18 }}
+                    onClick={() => setCameraRejection(null)}
+                    className="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+                  >
+                    <motion.div
+                      role="dialog"
+                      aria-modal="true"
+                      aria-labelledby="camera-rejection-heading"
+                      aria-describedby="camera-rejection-desc"
+                      initial={
+                        prefersReducedMotion
+                          ? false
+                          : { opacity: 0, scale: 0.95, y: 8 }
+                      }
+                      animate={{ opacity: 1, scale: 1, y: 0 }}
+                      exit={
+                        prefersReducedMotion
+                          ? { opacity: 0 }
+                          : { opacity: 0, scale: 0.96, y: 6 }
+                      }
+                      transition={{ duration: prefersReducedMotion ? 0 : 0.2 }}
+                      onClick={(event) => event.stopPropagation()}
+                      className="relative max-h-[calc(100dvh-2rem)] w-full max-w-[min(24rem,calc(100vw-2rem))] overflow-y-auto rounded-3xl border border-zinc-200 bg-white p-5 text-center shadow-2xl sm:p-6"
+                    >
                       <button
                         type="button"
-                        onClick={handleCloseNfcModal}
+                        onClick={() => setCameraRejection(null)}
+                        aria-label="Close verification notice"
                         className={cn(
-                          "inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center rounded-full border border-zinc-400 bg-white px-5 text-sm font-semibold text-zinc-950 transition hover:bg-zinc-50",
+                          "absolute top-3 right-3 inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full text-zinc-700 transition hover:bg-zinc-100 hover:text-zinc-950",
                           focusRingClasses
                         )}
                       >
-                        Close
+                        <X
+                          className="h-5 w-5"
+                          strokeWidth={1.5}
+                          aria-hidden="true"
+                        />
                       </button>
-                    </div>
+
+                      <div
+                        aria-hidden="true"
+                        className="mx-auto mt-2 flex h-14 w-14 items-center justify-center rounded-2xl bg-red-50 text-[#7B1113]"
+                      >
+                        <AlertTriangle className="h-7 w-7" strokeWidth={1.5} />
+                      </div>
+
+                      <h2
+                        id="camera-rejection-heading"
+                        className="mt-4 text-xl font-bold tracking-tight text-zinc-950"
+                      >
+                        {cameraRejection.title}
+                      </h2>
+
+                      <p
+                        id="camera-rejection-desc"
+                        className="mt-2 text-sm leading-relaxed text-zinc-700"
+                      >
+                        {cameraRejection.reason}
+                      </p>
+
+                      {cameraRejection.failedChecks.length > 0 && (
+                        <div className="mt-4 rounded-2xl border border-zinc-200 bg-zinc-50 p-4 text-left">
+                          <h3 className="text-xs font-semibold text-zinc-900">
+                            Why it was not accepted
+                          </h3>
+                          <ul className="mt-2 list-disc space-y-1.5 pl-4 text-xs leading-relaxed text-zinc-800">
+                            {cameraRejection.failedChecks.map((check) => (
+                              <li key={check}>{check}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+
+                      <div className="mt-5 flex flex-col gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => setCameraRejection(null)}
+                          className={cn(
+                            "inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-[#7B1113] px-5 text-sm font-semibold text-white transition hover:bg-[#5E0D0F]",
+                            focusRingClasses
+                          )}
+                        >
+                          <RotateCcw
+                            className="h-4 w-4"
+                            strokeWidth={1.5}
+                            aria-hidden="true"
+                          />
+                          <span>Scan Again</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCameraRejection(null);
+                            fileInputRef.current?.click();
+                          }}
+                          className={cn(
+                            "inline-flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-full border border-zinc-400 bg-white px-5 text-sm font-semibold text-zinc-950 transition hover:bg-zinc-50",
+                            focusRingClasses
+                          )}
+                        >
+                          <Upload
+                            className="h-4 w-4"
+                            strokeWidth={1.5}
+                            aria-hidden="true"
+                          />
+                          <span>Upload Clear Photo</span>
+                        </button>
+                      </div>
+                    </motion.div>
                   </motion.div>
-                </motion.div>
-              )}
-            </AnimatePresence>,
+                )}
+              </AnimatePresence>
+            </>,
             document.body
           )
         : null}

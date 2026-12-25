@@ -254,3 +254,96 @@ export interface ProfileActivityPayload {
   following: ProfileConnectionSummary[];
   suggestedStudents: ProfileConnectionSummary[];
 }
+
+export interface ProfileSearchResult {
+  email: string;
+  firstName: string;
+  lastName: string;
+  handle: string;
+  college: HauCollege;
+  course: string;
+  avatarUrl: string;
+  bio: string;
+  verifiedHau: boolean;
+  isFollowing: boolean;
+  followsYou: boolean;
+  isMe: boolean;
+}
+
+export interface PublicProfilePayload {
+  profile: UserProfile;
+  isOwnProfile: boolean;
+  isFollowing: boolean;
+  followsYou: boolean;
+  stats: {
+    postsCount: number;
+    followersCount: number;
+    followingCount: number;
+  };
+  posts: FeedPost[];
+  photos: ProfilePhotoItem[];
+  reposts: FeedPost[];
+  replies: ProfileReplyItem[];
+  musicMatchPercent: number | null;
+}
+
+export type NotificationType =
+  | "post_like"
+  | "post_reply"
+  | "reply_like"
+  | "post_repost"
+  | "story_react"
+  | "follow"
+  | "tap_id";
+
+export type NotificationTimeBucket = "New" | "Today" | "This Week" | "Earlier";
+
+export type NotificationFilter = "all" | "likes" | "replies" | "follows";
+
+export interface NotificationActor {
+  email: string;
+  name: string;
+  handle: string;
+  avatarUrl: string;
+  college?: HauCollege;
+}
+
+export interface RawNotificationRecord {
+  id: string;
+  recipientEmail: string;
+  actorEmail: string;
+  type: NotificationType;
+  entityId?: string | null;
+  replyId?: string | null;
+  snippet?: string | null;
+  mediaThumbUrl?: string | null;
+  isRead: boolean;
+  createdAt: string;
+}
+
+export interface GroupedNotificationItem {
+  id: string;
+  notificationIds: string[];
+  type: NotificationType;
+  actors: NotificationActor[];
+  actorCount: number;
+  entityId?: string;
+  replyId?: string;
+  snippet?: string;
+  mediaThumbUrl?: string;
+  isRead: boolean;
+  createdAt: string;
+  relativeTime: string;
+  bucket: NotificationTimeBucket;
+  score: number;
+  href: string;
+  isFollowingActor?: boolean;
+}
+
+export interface NotificationsApiResponse {
+  ok: boolean;
+  unreadCount: number;
+  totalCount: number;
+  items: GroupedNotificationItem[];
+  error?: string;
+}

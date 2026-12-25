@@ -12,13 +12,13 @@ import {
   ChevronDown,
   GraduationCap,
   Plus,
-  Search,
   ShieldCheck,
   UserCheck,
   Volume2,
   VolumeX,
   X,
 } from "lucide-react";
+import { SearchInputWithDissolve } from "@/components/SearchInputWithDissolve";
 import {
   DEFAULT_AVATARS,
   HAU_COLLEGES,
@@ -1072,23 +1072,17 @@ export function OnboardingExperience() {
 
                 {/* Search + Custom Interest Inputs */}
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div className="relative">
-                    <Search
-                      className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-600"
-                      strokeWidth={1.5}
-                    />
-                    <input
-                      type="text"
-                      aria-label="Filter interests"
-                      value={vibeSearch}
-                      onChange={(e) => {
-                        playAsmrSfx("type", sfxEnabled);
-                        setVibeSearch(e.target.value);
-                      }}
-                      placeholder="Filter interests (e.g. Matcha, Gym)..."
-                      className="min-h-[48px] w-full rounded-2xl border border-zinc-300 bg-[#FAFAFB] py-3 pr-4 pl-10 text-base text-[#0F0F13] outline-none transition placeholder:text-zinc-500 focus:border-zinc-950 focus:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] sm:text-sm"
-                    />
-                  </div>
+                  <SearchInputWithDissolve
+                    aria-label="Filter interests"
+                    value={vibeSearch}
+                    playTypeSfx={sfxEnabled}
+                    onValueChange={setVibeSearch}
+                    placeholder="Filter interests (e.g. Matcha, Gym)..."
+                    clearLabel="Clear interest filter"
+                    iconClassName="text-zinc-600"
+                    inputClassName="min-h-[48px] w-full rounded-2xl border border-zinc-300 bg-[#FAFAFB] pr-10 pl-10 text-base text-[#0F0F13] placeholder:text-zinc-500 focus:border-zinc-950 focus:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] sm:text-sm"
+                    overlayClassName="text-base sm:text-sm"
+                  />
 
                   <form
                     onSubmit={handleAddCustomVibe}

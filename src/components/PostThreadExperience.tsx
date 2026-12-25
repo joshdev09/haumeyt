@@ -35,11 +35,13 @@ import {
   PostVisibilityBadge,
 } from "@/components/PostOwnerMenu";
 import { SharePostModal } from "@/components/SharePostModal";
+import { SkeletonBlock, SkeletonReveal } from "@/components/SkeletonReveal";
 import { DEMO_USER_PROFILE } from "@/lib/db";
 import {
   cn,
   getStoredProfile,
   playAsmrSfx,
+  profileHrefFromHandle,
   subscribeStoredProfile,
   tokenizeHashtagText,
 } from "@/lib/utils";
@@ -130,17 +132,23 @@ function ThreadReplyRow({
       )}
     >
       <div className="flex flex-col items-center">
-        <Image
-          src={reply.avatarUrl}
-          alt={reply.authorName}
-          width={isNested ? 32 : 38}
-          height={isNested ? 32 : 38}
-          unoptimized
-          className={cn(
-            "shrink-0 rounded-full object-cover ring-1 ring-zinc-200",
-            isNested ? "h-8 w-8" : "h-9 w-9"
-          )}
-        />
+        <Link
+          href={profileHrefFromHandle(reply.handle)}
+          onClick={() => playAsmrSfx("tap")}
+          className="shrink-0 rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+        >
+          <Image
+            src={reply.avatarUrl}
+            alt={reply.authorName}
+            width={isNested ? 32 : 38}
+            height={isNested ? 32 : 38}
+            unoptimized
+            className={cn(
+              "rounded-full object-cover ring-1 ring-zinc-200",
+              isNested ? "h-8 w-8" : "h-9 w-9"
+            )}
+          />
+        </Link>
         {hasChildren && (
           <div
             aria-hidden="true"
@@ -151,11 +159,22 @@ function ThreadReplyRow({
 
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
-          <span className="text-sm font-semibold text-zinc-950">
+          <Link
+            href={profileHrefFromHandle(reply.handle)}
+            onClick={() => playAsmrSfx("tap")}
+            className="text-sm font-semibold text-zinc-950 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+          >
             {reply.authorName}
-          </span>
+          </Link>
           <span className="text-xs text-zinc-600">
-            {reply.handle} · {reply.createdAt}
+            <Link
+              href={profileHrefFromHandle(reply.handle)}
+              onClick={() => playAsmrSfx("tap")}
+              className="hover:text-zinc-950 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+            >
+              {reply.handle}
+            </Link>{" "}
+            · {reply.createdAt}
           </span>
         </div>
 
@@ -745,26 +764,38 @@ export function PostThreadExperience() {
         </div>
       </header>
 
-      {/* Loading Skeleton */}
-      {loadState === "loading" && (
-        <div
-          aria-label="Loading thread"
-          className="space-y-4 px-4 py-6"
-        >
-          <div className="flex items-center gap-3">
-            <div className="h-11 w-11 animate-pulse rounded-full bg-zinc-200" />
+      {/* Loading Skeleton & Smooth Reveal */}
+      <SkeletonReveal
+        loading={loadState === "loading"}
+        label="Loading thread..."
+        skeleton={
+          <div className="space-y-4 rounded-3xl border border-zinc-200/80 bg-white p-5 sm:mt-4">
+            <div className="flex items-center gap-3">
+              <SkeletonBlock className="h-11 w-11 shrink-0 rounded-full" />
+              <div className="space-y-2">
+                <SkeletonBlock className="h-3.5 w-36 rounded-full" />
+                <SkeletonBlock className="h-3 w-24 rounded-full" />
+              </div>
+            </div>
             <div className="space-y-2">
-              <div className="h-3.5 w-36 animate-pulse rounded bg-zinc-200" />
-              <div className="h-3 w-24 animate-pulse rounded bg-zinc-100" />
+              <SkeletonBlock className="h-4 w-full rounded-full" />
+              <SkeletonBlock className="h-4 w-4/5 rounded-full" />
+            </div>
+            <SkeletonBlock className="h-48 w-full rounded-2xl" />
+            <div className="space-y-3 pt-2">
+              {[0, 1].map((idx) => (
+                <div key={idx} className="flex gap-3">
+                  <SkeletonBlock className="h-9 w-9 shrink-0 rounded-full" />
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <SkeletonBlock className="h-3.5 w-32 rounded-full" />
+                    <SkeletonBlock className="h-3.5 w-full rounded-full" />
+                  </div>
+                </div>
+              ))}
             </div>
           </div>
-          <div className="space-y-2">
-            <div className="h-4 w-full animate-pulse rounded bg-zinc-200" />
-            <div className="h-4 w-4/5 animate-pulse rounded bg-zinc-100" />
-          </div>
-          <div className="h-48 w-full animate-pulse rounded-2xl bg-zinc-100" />
-        </div>
-      )}
+        }
+      >
 
       {/* Not Found / Forbidden / Error States */}
       {(loadState === "not_found" ||
@@ -816,23 +847,37 @@ export function PostThreadExperience() {
                     <EyeOff className="h-5 w-5" strokeWidth={1.5} />
                   </div>
                 ) : (
-                  <Image
-                    src={post.authorAvatar}
-                    alt={post.authorName}
-                    width={44}
-                    height={44}
-                    unoptimized
-                    className="h-11 w-11 shrink-0 rounded-full object-cover ring-1 ring-zinc-200"
-                  />
+                  <Link
+                    href={profileHrefFromHandle(post.authorHandle)}
+                    onClick={() => playAsmrSfx("tap")}
+                    className="shrink-0 rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                  >
+                    <Image
+                      src={post.authorAvatar}
+                      alt={post.authorName}
+                      width={44}
+                      height={44}
+                      unoptimized
+                      className="h-11 w-11 rounded-full object-cover ring-1 ring-zinc-200 transition hover:opacity-90"
+                    />
+                  </Link>
                 )}
 
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="truncate text-[15px] font-bold text-zinc-950">
-                      {post.isAnonymous
-                        ? "Anonymous Angelite"
-                        : post.authorName}
-                    </span>
+                    {post.isAnonymous ? (
+                      <span className="truncate text-[15px] font-bold text-zinc-950">
+                        Anonymous Angelite
+                      </span>
+                    ) : (
+                      <Link
+                        href={profileHrefFromHandle(post.authorHandle)}
+                        onClick={() => playAsmrSfx("tap")}
+                        className="truncate text-[15px] font-bold text-zinc-950 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                      >
+                        {post.authorName}
+                      </Link>
+                    )}
                     {!post.isAnonymous && (
                       <span
                         aria-label="Verified Angelite"
@@ -849,8 +894,18 @@ export function PostThreadExperience() {
                   </div>
                   <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-zinc-600">
                     <span>
-                      {post.authorHandle} · {post.authorCollege} ·{" "}
-                      {post.createdAt}
+                      {post.isAnonymous ? (
+                        post.authorHandle
+                      ) : (
+                        <Link
+                          href={profileHrefFromHandle(post.authorHandle)}
+                          onClick={() => playAsmrSfx("tap")}
+                          className="hover:text-zinc-950 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                        >
+                          {post.authorHandle}
+                        </Link>
+                      )}{" "}
+                      · {post.authorCollege} · {post.createdAt}
                     </span>
                     <PostVisibilityBadge visibility={post.visibility} />
                   </p>
@@ -1185,6 +1240,7 @@ export function PostThreadExperience() {
           </section>
         </div>
       )}
+      </SkeletonReveal>
 
       {/* Edit Post Modal */}
       {editingPost && (

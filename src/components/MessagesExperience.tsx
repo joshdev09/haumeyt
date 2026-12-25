@@ -33,7 +33,6 @@ import {
   Phone,
   PhoneOff,
   Play,
-  Search,
   Share2,
   ShieldCheck,
   SquarePen,
@@ -44,6 +43,7 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
+import { SearchInputWithDissolve } from "@/components/SearchInputWithDissolve";
 import { DEMO_USER_PROFILE, SEED_CHAT_THREADS } from "@/lib/db";
 import {
   buildEmailShareHref,
@@ -637,32 +637,16 @@ export function MessagesExperience() {
 
           {/* IG Soft Pill Search */}
           <div className="px-4 pb-2">
-            <div className="relative">
-              <Search
-                aria-hidden="true"
-                className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-zinc-500"
-                strokeWidth={1.5}
-              />
-              <input
-                ref={searchInputRef}
-                type="text"
-                aria-label="Search Angelites or chats"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search"
-                className="min-h-[42px] w-full rounded-full bg-zinc-100 py-2 pr-9 pl-10 text-base text-zinc-950 placeholder:text-zinc-500 outline-none transition focus:bg-zinc-100/90 focus:ring-2 focus:ring-[#7B1113]/25 sm:text-sm"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery("")}
-                  aria-label="Clear search"
-                  className="absolute top-1/2 right-2 flex min-h-[34px] min-w-[34px] -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-zinc-600 hover:bg-zinc-200/70 hover:text-zinc-950"
-                >
-                  <X aria-hidden="true" className="h-3.5 w-3.5" strokeWidth={1.5} />
-                </button>
-              )}
-            </div>
+            <SearchInputWithDissolve
+              inputRef={searchInputRef}
+              aria-label="Search Angelites or chats"
+              value={searchQuery}
+              onValueChange={setSearchQuery}
+              placeholder="Search"
+              clearLabel="Clear search"
+              inputClassName="min-h-[42px] w-full rounded-full bg-zinc-100 pr-10 pl-10 text-base text-zinc-950 placeholder:text-zinc-500 focus:bg-zinc-100/90 focus:ring-2 focus:ring-[#7B1113]/25 sm:text-sm"
+              overlayClassName="text-base sm:text-sm"
+            />
           </div>
 
           {/* IG Notes Tray */}

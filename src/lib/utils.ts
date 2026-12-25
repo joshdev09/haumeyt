@@ -616,3 +616,8 @@ export async function getAuthenticatedEmailFromRequest(
 ): Promise<string | null> {
   return getAuthenticatedEmailFromCookieHeader(request.headers.get("cookie"));
 }
+
+export function profileHrefFromHandle(handle?: string | null): string {
+  const slug = (handle ?? "").replace(/^@+/, "").trim().toLowerCase();
+  return slug ? `/profile/${encodeURIComponent(slug)}` : "/profile";
+}

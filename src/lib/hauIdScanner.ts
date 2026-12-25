@@ -30,7 +30,8 @@ const CARD_HEIGHT = 860;
 const CARD_ASPECT = 54 / 86;
 const ANALYSIS_WIDTH = 270;
 const ANALYSIS_HEIGHT = 430;
-const OCR_TIMEOUT_MS = 20000;
+const OCR_TIMEOUT_MS = 30000;
+const VIEWFINDER_ASPECT = 4 / 5;
 
 interface HsvColor {
   h: number; // 0..360
@@ -68,14 +69,13 @@ function getLuma(r: number, g: number, b: number): number {
 
 function isGoldPixel(r: number, g: number, b: number, hsv: HsvColor): boolean {
   return (
-    hsv.h >= 15 &&
-    hsv.h <= 58 &&
-    hsv.s >= 0.14 &&
-    hsv.v >= 0.18 &&
-    hsv.v <= 0.94 &&
-    r > g &&
-    g > b &&
-    r - b >= 14
+    hsv.h >= 12 &&
+    hsv.h <= 65 &&
+    hsv.s >= 0.1 &&
+    hsv.v >= 0.14 &&
+    hsv.v <= 0.98 &&
+    r > b + 8 &&
+    g >= b
   );
 }
 
@@ -86,19 +86,34 @@ function isMaroonPixel(
   hsv: HsvColor
 ): boolean {
   return (
-    (hsv.h <= 28 || hsv.h >= 320) &&
-    hsv.s >= 0.15 &&
-    hsv.v >= 0.07 &&
-    hsv.v <= 0.68 &&
-    r > g * 1.14 &&
-    r > b * 1.08
+    (hsv.h <= 34 || hsv.h >= 310) &&
+    hsv.s >= 0.1 &&
+    hsv.v >= 0.05 &&
+    hsv.v <= 0.78 &&
+    r > g * 1.08 &&
+    r > b * 1.02
   );
 }
 
-interface VisualCheckResult {
+export interface VisualCheckResult {
   passed: boolean;
+  score: number;
+  hasGoldHeader: boolean;
+  hasMaroonBar: boolean;
+  hasLightBody: boolean;
+  hasPortrait: boolean;
+  hasInkBand: boolean;
   failedChecks: string[];
 }
+
+const FAIL_GOLD = "Gold top Holy Angel University header was not detected";
+const FAIL_MAROON = "Deep maroon bottom college banner was not detected";
+const FAIL_BODY = "Card layout does not match the white HAU Student ID front";
+const FAIL_PORTRAIT = "Student portrait photo was not detected in the center";
+const FAIL_INK = "Printed student name and number area was not detected";
+const FAIL_TEXT = "Could not read Holy Angel University or college text on the card";
+const FAIL_IDENTITY =
+  "Could not read a student name or 7 to 9 digit HAU student number";
 
 function analyzeHauCardVisuals(cardCanvas: HTMLCanvasElement): VisualCheckResult {
   const analysisCanvas = document.createElement("canvas");
@@ -108,6 +123,12 @@ function analyzeHauCardVisuals(cardCanvas: HTMLCanvasElement): VisualCheckResult
   if (!ctx) {
     return {
       passed: false,
+      score: 0,
+      hasGoldHeader: false,
+      hasMaroonBar: false,
+      hasLightBody: false,
+      hasPortrait: false,
+      hasInkBand: false,
       failedChecks: ["Unable to analyze image pixels in this browser."],
     };
   }
@@ -120,79 +141,77 @@ function analyzeHauCardVisuals(cardCanvas: HTMLCanvasElement): VisualCheckResult
     return [data[idx], data[idx + 1], data[idx + 2]];
   };
 
-  // 1. Top Gold/Ochre Header Banner (y: 0.015..0.14)
-  const topY0 = Math.floor(ANALYSIS_HEIGHT * 0.015);
-  const topY1 = Math.floor(ANALYSIS_HEIGHT * 0.14);
-  let topTotal = 0;
-  let topGold = 0;
-  let leftTotal = 0;
-  let leftGold = 0;
-  let rightTotal = 0;
-  let rightGold = 0;
+  const windowHeight = Math.max(4, Math.floor(ANALYSIS_HEIGHT * 0.08));
 
-  for (let y = topY0; y < topY1; y++) {
+  // 1. Peak horizontal strip detection for Top Gold/Ochre Header Banner (y: 0..0.24)
+  const topY1 = Math.floor(ANALYSIS_HEIGHT * 0.24);
+  const topRowGoldRatios: number[] = [];
+
+  for (let y = 0; y < topY1; y++) {
+    let rowTotal = 0;
+    let rowGold = 0;
     for (let x = 0; x < ANALYSIS_WIDTH; x++) {
       const nx = x / ANALYSIS_WIDTH;
+      if (nx < 0.03 || nx > 0.97) continue;
       const [r, g, b] = pixelAt(x, y);
-      const gold = isGoldPixel(r, g, b, rgbToHsv(r, g, b));
-
-      if (nx >= 0.03 && nx <= 0.97) {
-        topTotal++;
-        if (gold) topGold++;
-      }
-      if (nx >= 0.03 && nx <= 0.24) {
-        leftTotal++;
-        if (gold) leftGold++;
-      }
-      if (nx >= 0.68 && nx <= 0.97) {
-        rightTotal++;
-        if (gold) rightGold++;
+      rowTotal++;
+      if (isGoldPixel(r, g, b, rgbToHsv(r, g, b))) {
+        rowGold++;
       }
     }
+    topRowGoldRatios.push(rowTotal > 0 ? rowGold / rowTotal : 0);
   }
 
-  const topGoldRatio = topTotal > 0 ? topGold / topTotal : 0;
-  const leftGoldRatio = leftTotal > 0 ? leftGold / leftTotal : 0;
-  const rightGoldRatio = rightTotal > 0 ? rightGold / rightTotal : 0;
+  let peakGoldRatio = 0;
+  for (let y = 0; y <= topRowGoldRatios.length - windowHeight; y++) {
+    let sum = 0;
+    for (let k = 0; k < windowHeight; k++) {
+      sum += topRowGoldRatios[y + k];
+    }
+    const avg = sum / windowHeight;
+    if (avg > peakGoldRatio) peakGoldRatio = avg;
+  }
 
-  // 2. Bottom HAU Maroon College Bar (y: 0.87..0.975)
-  const botY0 = Math.floor(ANALYSIS_HEIGHT * 0.87);
-  const botY1 = Math.floor(ANALYSIS_HEIGHT * 0.975);
-  let botTotal = 0;
-  let botMaroon = 0;
-  let botLeftTotal = 0;
-  let botLeftMaroon = 0;
-  let botRightTotal = 0;
-  let botRightMaroon = 0;
-  let botLumaSum = 0;
+  // 2. Peak horizontal strip detection for Bottom HAU Maroon College Bar (y: 0.78..1.0)
+  const botY0 = Math.floor(ANALYSIS_HEIGHT * 0.78);
+  const botRowMaroonRatios: number[] = [];
+  const botRowLumas: number[] = [];
 
-  for (let y = botY0; y < botY1; y++) {
+  for (let y = botY0; y < ANALYSIS_HEIGHT; y++) {
+    let rowTotal = 0;
+    let rowMaroon = 0;
+    let rowLumaSum = 0;
     for (let x = 0; x < ANALYSIS_WIDTH; x++) {
       const nx = x / ANALYSIS_WIDTH;
       if (nx < 0.04 || nx > 0.96) continue;
       const [r, g, b] = pixelAt(x, y);
-      const maroon = isMaroonPixel(r, g, b, rgbToHsv(r, g, b));
-      botLumaSum += getLuma(r, g, b) / 255;
-      botTotal++;
-      if (maroon) botMaroon++;
-
-      if (nx <= 0.48) {
-        botLeftTotal++;
-        if (maroon) botLeftMaroon++;
-      } else if (nx >= 0.52) {
-        botRightTotal++;
-        if (maroon) botRightMaroon++;
+      rowTotal++;
+      rowLumaSum += getLuma(r, g, b) / 255;
+      if (isMaroonPixel(r, g, b, rgbToHsv(r, g, b))) {
+        rowMaroon++;
       }
+    }
+    botRowMaroonRatios.push(rowTotal > 0 ? rowMaroon / rowTotal : 0);
+    botRowLumas.push(rowTotal > 0 ? rowLumaSum / rowTotal : 0);
+  }
+
+  let peakMaroonRatio = 0;
+  let avgMaroonLuma = 0;
+  for (let y = 0; y <= botRowMaroonRatios.length - windowHeight; y++) {
+    let sum = 0;
+    let lumaSum = 0;
+    for (let k = 0; k < windowHeight; k++) {
+      sum += botRowMaroonRatios[y + k];
+      lumaSum += botRowLumas[y + k];
+    }
+    const avg = sum / windowHeight;
+    if (avg > peakMaroonRatio) {
+      peakMaroonRatio = avg;
+      avgMaroonLuma = lumaSum / windowHeight;
     }
   }
 
-  const botMaroonRatio = botTotal > 0 ? botMaroon / botTotal : 0;
-  const botLeftMaroonRatio = botLeftTotal > 0 ? botLeftMaroon / botLeftTotal : 0;
-  const botRightMaroonRatio =
-    botRightTotal > 0 ? botRightMaroon / botRightTotal : 0;
-  const avgMaroonLuma = botTotal > 0 ? botLumaSum / botTotal : 0;
-
-  // 3. Clean Light/White Card Body (side margins + lower whitespace)
+  // 3. Relaxed Light/White Card Body (side margins + lower whitespace)
   const bodyY0 = Math.floor(ANALYSIS_HEIGHT * 0.16);
   const bodyY1 = Math.floor(ANALYSIS_HEIGHT * 0.85);
   let bodyTotal = 0;
@@ -204,9 +223,8 @@ function analyzeHauCardVisuals(cardCanvas: HTMLCanvasElement): VisualCheckResult
     const ny = y / ANALYSIS_HEIGHT;
     for (let x = 0; x < ANALYSIS_WIDTH; x++) {
       const nx = x / ANALYSIS_WIDTH;
-      const inSideMargin =
-        (nx >= 0.03 && nx <= 0.15) || (nx >= 0.85 && nx <= 0.97);
-      const inLowerWhitespace = ny >= 0.72 && ny <= 0.85;
+      const inSideMargin = nx <= 0.16 || nx >= 0.84;
+      const inLowerWhitespace = ny >= 0.7 && ny <= 0.85;
       if (!inSideMargin && !inLowerWhitespace) continue;
 
       const [r, g, b] = pixelAt(x, y);
@@ -215,7 +233,7 @@ function analyzeHauCardVisuals(cardCanvas: HTMLCanvasElement): VisualCheckResult
       bodyTotal++;
       bodySatSum += hsv.s;
       bodyLumaSum += luma;
-      if (luma >= 0.48 && hsv.s <= 0.24) {
+      if (luma >= 0.3 && hsv.s <= 0.35) {
         whiteBodyCount++;
       }
     }
@@ -248,11 +266,11 @@ function analyzeHauCardVisuals(cardCanvas: HTMLCanvasElement): VisualCheckResult
   const pVariance = pCount > 0 ? Math.max(0, pSqSum / pCount - pMean * pMean) : 0;
   const photoStdDev = Math.sqrt(pVariance);
 
-  // 5. Name & Student Number Ink Band (x: 0.08..0.92, y: 0.55..0.74)
+  // 5. Name & Student Number Ink Band (x: 0.08..0.92, y: 0.55..0.76)
   const ix0 = Math.floor(ANALYSIS_WIDTH * 0.08);
   const ix1 = Math.floor(ANALYSIS_WIDTH * 0.92);
   const iy0 = Math.floor(ANALYSIS_HEIGHT * 0.55);
-  const iy1 = Math.floor(ANALYSIS_HEIGHT * 0.74);
+  const iy1 = Math.floor(ANALYSIS_HEIGHT * 0.76);
   let inkTotal = 0;
   let inkDark = 0;
 
@@ -261,7 +279,7 @@ function analyzeHauCardVisuals(cardCanvas: HTMLCanvasElement): VisualCheckResult
       const [r, g, b] = pixelAt(x, y);
       const luma = getLuma(r, g, b);
       inkTotal++;
-      if (luma < 105) {
+      if (luma < 115) {
         inkDark++;
       }
     }
@@ -269,34 +287,37 @@ function analyzeHauCardVisuals(cardCanvas: HTMLCanvasElement): VisualCheckResult
 
   const inkRatio = inkTotal > 0 ? inkDark / inkTotal : 0;
 
-  const failedChecks: string[] = [];
+  const hasGoldHeader = peakGoldRatio >= 0.14;
+  const hasMaroonBar = peakMaroonRatio >= 0.15;
+  const hasLightBody =
+    whiteBodyRatio >= 0.3 &&
+    avgBodySat <= 0.34 &&
+    (avgBodyLuma - avgMaroonLuma >= 0.04 || avgBodyLuma >= 0.45);
+  const hasPortrait = photoStdDev >= 7;
+  const hasInkBand = inkRatio >= 0.01 && inkRatio <= 0.65;
 
-  if (topGoldRatio < 0.28 || leftGoldRatio < 0.22 || rightGoldRatio < 0.22) {
-    failedChecks.push("Missing gold Holy Angel University top header banner");
-  }
-  if (
-    botMaroonRatio < 0.3 ||
-    botLeftMaroonRatio < 0.22 ||
-    botRightMaroonRatio < 0.22
-  ) {
-    failedChecks.push("Missing deep maroon bottom college banner");
-  }
-  if (
-    whiteBodyRatio < 0.45 ||
-    avgBodySat > 0.24 ||
-    avgBodyLuma - avgMaroonLuma < 0.12
-  ) {
-    failedChecks.push("Card background does not match the white HAU ID layout");
-  }
-  if (photoStdDev < 9) {
-    failedChecks.push("Missing centered student portrait photo");
-  }
-  if (inkRatio < 0.02 || inkRatio > 0.55) {
-    failedChecks.push("Missing printed student name and ID number band");
-  }
+  const failedChecks: string[] = [];
+  if (!hasGoldHeader) failedChecks.push(FAIL_GOLD);
+  if (!hasMaroonBar) failedChecks.push(FAIL_MAROON);
+  if (!hasLightBody) failedChecks.push(FAIL_BODY);
+  if (!hasPortrait) failedChecks.push(FAIL_PORTRAIT);
+  if (!hasInkBand) failedChecks.push(FAIL_INK);
+
+  const score =
+    (hasGoldHeader ? 1 : 0) +
+    (hasMaroonBar ? 1 : 0) +
+    (hasLightBody ? 1 : 0) +
+    (hasPortrait ? 1 : 0) +
+    (hasInkBand ? 1 : 0);
 
   return {
     passed: failedChecks.length === 0,
+    score,
+    hasGoldHeader,
+    hasMaroonBar,
+    hasLightBody,
+    hasPortrait,
+    hasInkBand,
     failedChecks,
   };
 }
@@ -304,7 +325,7 @@ function analyzeHauCardVisuals(cardCanvas: HTMLCanvasElement): VisualCheckResult
 function cropGuideFromVideo(video: HTMLVideoElement): HTMLCanvasElement {
   const vw = video.videoWidth;
   const vh = video.videoHeight;
-  const containerAspect = 3 / 4;
+  const containerAspect = VIEWFINDER_ASPECT;
   const videoAspect = vw / Math.max(vh, 1);
 
   // Map visible object-cover area in source video coordinates
@@ -321,13 +342,16 @@ function cropGuideFromVideo(video: HTMLVideoElement): HTMLCanvasElement {
     visY = (vh - visH) / 2;
   }
 
-  // Match the centered w-[72%] aspect-[54/86] guide frame inside the 3:4 viewfinder
-  const guideW = visW * 0.72;
-  const guideH = guideW / CARD_ASPECT;
-  const safeH = Math.min(guideH, visH * 0.92);
-  const safeW = safeH * CARD_ASPECT;
-  const sx = visX + (visW - safeW) / 2;
-  const sy = visY + (visH - safeH) / 2;
+  // Match the centered h-[82%] aspect-[54/86] guide frame inside the 4:5 viewfinder, expanded slightly by 1.06
+  const baseH = visH * 0.82;
+  const baseW = baseH * CARD_ASPECT;
+  const clampedBaseW = Math.min(baseW, visW * 0.76);
+  const clampedBaseH = clampedBaseW / CARD_ASPECT;
+
+  const safeW = Math.min(visW, clampedBaseW * 1.06);
+  const safeH = Math.min(visH, clampedBaseH * 1.06);
+  const sx = Math.max(0, visX + (visW - safeW) / 2);
+  const sy = Math.max(0, visY + (visH - safeH) / 2);
 
   const out = document.createElement("canvas");
   out.width = CARD_WIDTH;
@@ -503,10 +527,12 @@ function cropPortraitDataUrl(cardCanvas: HTMLCanvasElement): string {
 }
 
 const HAU_MARKER_PATTERNS = [
-  /HOLY\s*ANGEL/i,
-  /UNIVERSITY/i,
-  /SCHOOL\s*OF/i,
-  /COMPUTING/i,
+  /H[O0]LY\s*ANG[E3]L/i,
+  /ANG[E3]L\s*UNIV/i,
+  /UNIV[E3]RSITY/i,
+  /ANGELES/i,
+  /SCH[O0]{2}L\s*OF/i,
+  /C[O0]MPUTING/i,
   /ACCOUNTANCY/i,
   /ENGINEERING/i,
   /ARCHITECTURE/i,
@@ -658,6 +684,7 @@ function matchSeedStudent(
 
 async function verifyHauCardText(
   cardCanvas: HTMLCanvasElement,
+  visual: VisualCheckResult,
   onProgress?: (stage: string) => void
 ): Promise<HauCameraScanResult> {
   onProgress?.("Reading HAU ID details...");
@@ -692,25 +719,32 @@ async function verifyHauCardText(
       ? studentName.split(/\s+/).filter((w) => /[A-Za-z]{2,}/.test(w)).length
       : 0;
 
-    if (!hasHauMarker || (!studentNumber && nameWordCount < 2)) {
-      const failedChecks: string[] = [];
-      if (!hasHauMarker) {
-        failedChecks.push(
-          "Could not confirm Holy Angel University header or college text"
-        );
-      }
-      if (!studentNumber && nameWordCount < 2) {
-        failedChecks.push(
-          "Could not read a valid HAU student name or 7-9 digit ID number"
-        );
-      }
+    const acceptedByTextAndVisual =
+      hasHauMarker &&
+      (visual.hasGoldHeader || visual.hasMaroonBar || visual.score >= 2) &&
+      (Boolean(studentNumber) || nameWordCount >= 1);
+
+    const acceptedByStrongVisual =
+      visual.hasGoldHeader &&
+      visual.hasMaroonBar &&
+      visual.hasLightBody &&
+      visual.hasPortrait &&
+      (Boolean(studentNumber) || nameWordCount >= 2 || hasHauMarker);
+
+    if (!acceptedByTextAndVisual && !acceptedByStrongVisual) {
+      const checks = new Set<string>();
+      if (!hasHauMarker) checks.add(FAIL_TEXT);
+      if (!visual.hasGoldHeader) checks.add(FAIL_GOLD);
+      if (!visual.hasMaroonBar) checks.add(FAIL_MAROON);
+      if (!visual.hasLightBody) checks.add(FAIL_BODY);
+      if (!studentNumber && nameWordCount < 2) checks.add(FAIL_IDENTITY);
 
       return {
         accepted: false,
-        title: "Unrecognized ID Card",
+        title: "Not a Valid HAU Student ID",
         reason:
-          "Could not verify Holy Angel University details on this card. Only official HAU Student IDs are accepted.",
-        failedChecks,
+          "We could not confirm this as an official Holy Angel University Student ID. Check the details below and try again in good lighting.",
+        failedChecks: Array.from(checks),
       };
     }
 
@@ -733,10 +767,13 @@ async function verifyHauCardText(
   } catch {
     return {
       accepted: false,
-      title: "Verification Unavailable",
+      title: "Could Not Read Card Text",
       reason:
-        "Could not verify ID text. Check your connection and try scanning again.",
-      failedChecks: ["Text verification could not complete right now."],
+        "Text verification timed out or could not complete. Check your lighting and connection, or upload a clear photo of your HAU Student ID.",
+      failedChecks: [
+        "Make sure the card text is sharp and evenly lit",
+        "Try Upload Clear Photo if live camera focus is soft",
+      ],
     };
   } finally {
     if (worker) {
@@ -755,17 +792,19 @@ export async function verifyHauIdCanvas(
 ): Promise<HauCameraScanResult> {
   onProgress?.("Checking HAU ID layout...");
   const visual = analyzeHauCardVisuals(cardCanvas);
-  if (!visual.passed) {
+
+  // Only skip OCR when the frame clearly shows no HAU card elements at all.
+  if (visual.score <= 1 && !visual.hasGoldHeader && !visual.hasMaroonBar) {
     return {
       accepted: false,
-      title: "Not a valid HAU Student ID",
+      title: "Not a Valid HAU Student ID",
       reason:
-        "This card does not match the official Holy Angel University Student ID design (gold top header, white body with portrait, and maroon college bar).",
+        "We could not confirm this as an official Holy Angel University Student ID. Align the front of your card inside the frame in good lighting.",
       failedChecks: visual.failedChecks,
     };
   }
 
-  return verifyHauCardText(cardCanvas, onProgress);
+  return verifyHauCardText(cardCanvas, visual, onProgress);
 }
 
 export async function verifyHauIdFromVideo(

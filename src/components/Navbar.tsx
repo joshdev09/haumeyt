@@ -16,7 +16,9 @@ import {
   User,
 } from "lucide-react";
 import { MobileNavBarCanvas } from "@/components/MobileNavBarCanvas";
+import { NotificationBellButton } from "@/components/NotificationCenter";
 import { PwaInstallModal } from "@/components/PwaInstallModal";
+import { UserSearchBar } from "@/components/UserSearchBar";
 import { DEMO_USER_PROFILE } from "@/lib/db";
 import {
   getPwaInstallSnapshot,
@@ -148,7 +150,7 @@ export function Navbar() {
     <>
       {/* Desktop Left Rail (X / IG inspired) */}
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col justify-between border-r border-zinc-200/75 bg-white/78 px-4 py-6 backdrop-blur-md md:flex">
-        <div className="space-y-6">
+        <div className="space-y-4">
           <Link
             href="/"
             onClick={() => playAsmrSfx("click")}
@@ -172,6 +174,8 @@ export function Navbar() {
               </span>
             </div>
           </Link>
+
+          <UserSearchBar variant="sidebar" />
 
           <nav aria-label="Primary navigation" className="space-y-1">
             {NAV_ITEMS.map((item) => {
@@ -296,23 +300,27 @@ export function Navbar() {
           HAUmeyt
         </Link>
 
-        {showInstallCta && (
-          <button
-            type="button"
-            disabled={isInstallingPwa}
-            onClick={() => void handleInstallAppClick()}
-            className="inline-flex min-h-[44px] cursor-pointer items-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] disabled:opacity-60"
-          >
-            <span className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#7B1113] px-3.5 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#5E0D0F]">
-              <Download
-                aria-hidden="true"
-                className="h-3.5 w-3.5"
-                strokeWidth={1.75}
-              />
-              <span>{isInstallingPwa ? "Opening..." : "Install App"}</span>
-            </span>
-          </button>
-        )}
+        <div className="flex items-center gap-1.5">
+          {showInstallCta && (
+            <button
+              type="button"
+              disabled={isInstallingPwa}
+              onClick={() => void handleInstallAppClick()}
+              className="inline-flex min-h-[44px] cursor-pointer items-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] disabled:opacity-60"
+            >
+              <span className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#7B1113] px-3.5 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#5E0D0F]">
+                <Download
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5"
+                  strokeWidth={1.75}
+                />
+                <span>{isInstallingPwa ? "Opening..." : "Install App"}</span>
+              </span>
+            </button>
+          )}
+          <UserSearchBar variant="mobile-trigger" />
+          <NotificationBellButton />
+        </div>
       </header>
 
       {/* Mobile Floating Curved Bottom Navigation Bar with Three.js Notch Transition */}

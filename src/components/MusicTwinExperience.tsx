@@ -26,6 +26,8 @@ import {
   UserPlus,
   X,
 } from "lucide-react";
+import { SearchInputWithDissolve } from "@/components/SearchInputWithDissolve";
+import { MusicTwinSkeleton, SkeletonReveal } from "@/components/SkeletonReveal";
 import {
   type AvatarAccent,
   buildDarkGlassGlow,
@@ -44,6 +46,7 @@ import {
   cn,
   getStoredProfile,
   playAsmrSfx,
+  profileHrefFromHandle,
   saveStoredProfile,
   subscribeStoredProfile,
 } from "@/lib/utils";
@@ -1203,7 +1206,17 @@ function MusicTwinDetailModal({
                   </span>
                 </div>
                 <p className="text-xs font-medium text-zinc-300">
-                  {twin.handle} · {twin.course}
+                  <Link
+                    href={profileHrefFromHandle(twin.handle)}
+                    onClick={() => {
+                      playAsmrSfx("tap");
+                      onClose();
+                    }}
+                    className="hover:text-white hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+                  >
+                    {twin.handle}
+                  </Link>{" "}
+                  · {twin.course}
                 </p>
                 <p className="text-xs font-medium text-zinc-200">
                   {twin.listeningAura}
@@ -1517,8 +1530,11 @@ function MusicTwinDetailModal({
           </button>
 
           <Link
-            href="/tap-id"
-            onClick={() => playAsmrSfx("click")}
+            href={profileHrefFromHandle(twin.handle)}
+            onClick={() => {
+              playAsmrSfx("click");
+              onClose();
+            }}
             className={cn(
               "inline-flex min-h-[48px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-white/25 bg-white/10 px-3 text-xs font-semibold text-white transition hover:bg-white/20",
               focusRingOnDarkClasses
@@ -1529,7 +1545,7 @@ function MusicTwinDetailModal({
               className="h-4 w-4 text-zinc-100"
               strokeWidth={1.5}
             />
-            <span>Tap ID Check</span>
+            <span>View Profile</span>
           </Link>
 
           <Link
@@ -2038,65 +2054,41 @@ function EditMusicCardModal({
                 >
                   Search songs or paste a Spotify link
                 </label>
-                <div className="relative">
-                  <Search
-                    aria-hidden="true"
-                    className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-zinc-600"
-                    strokeWidth={1.5}
-                  />
-                  <input
-                    ref={searchInputRef}
-                    id="music-card-song-search"
-                    type="search"
-                    value={songQuery}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setSongQuery(val);
-                      if (val.trim().length < 2) {
-                        onStopPreview("search-");
-                        setSearchResults([]);
-                        setSearchSource(null);
-                        setSearchError(null);
-                      }
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        void runSongSearch(songQuery);
-                      }
-                    }}
-                    placeholder="Search a song, artist, or Spotify link"
-                    className={cn(
-                      "min-h-[44px] w-full rounded-xl border border-zinc-400 bg-zinc-50 pr-11 pl-10 text-base text-zinc-950 placeholder:text-zinc-600 focus-visible:border-zinc-950 focus-visible:bg-white sm:text-sm",
-                      focusRingClasses
-                    )}
-                  />
-                  {searching ? (
-                    <Loader2
-                      aria-hidden="true"
-                      className="pointer-events-none absolute top-1/2 right-3 h-4 w-4 -translate-y-1/2 animate-spin text-zinc-600"
-                      strokeWidth={1.5}
-                    />
-                  ) : songQuery ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onStopPreview("search-");
-                        setSongQuery("");
-                        setSearchResults([]);
-                        setSearchSource(null);
-                        setSearchError(null);
-                      }}
-                      aria-label="Clear song search"
-                      className={cn(
-                        "absolute top-1/2 right-0.5 inline-flex h-11 w-11 min-h-[44px] min-w-[44px] -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-zinc-700 hover:bg-zinc-200/60",
-                        focusRingClasses
-                      )}
-                    >
-                      <X aria-hidden="true" className="h-4 w-4" strokeWidth={1.5} />
-                    </button>
-                  ) : null}
-                </div>
+                <SearchInputWithDissolve
+                  inputRef={searchInputRef}
+                  id="music-card-song-search"
+                  value={songQuery}
+                  loading={searching}
+                  onValueChange={(val) => {
+                    setSongQuery(val);
+                    if (val.trim().length < 2) {
+                      onStopPreview("search-");
+                      setSearchResults([]);
+                      setSearchSource(null);
+                      setSearchError(null);
+                    }
+                  }}
+                  onClear={() => {
+                    onStopPreview("search-");
+                    setSearchResults([]);
+                    setSearchSource(null);
+                    setSearchError(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void runSongSearch(songQuery);
+                    }
+                  }}
+                  placeholder="Search a song, artist, or Spotify link"
+                  clearLabel="Clear song search"
+                  iconClassName="text-zinc-600"
+                  inputClassName={cn(
+                    "min-h-[44px] w-full rounded-xl border border-zinc-400 bg-zinc-50 pr-11 pl-10 text-base text-zinc-950 placeholder:text-zinc-600 focus-visible:border-zinc-950 focus-visible:bg-white sm:text-sm",
+                    focusRingClasses
+                  )}
+                  overlayClassName="text-base sm:text-sm"
+                />
                 <p className="mt-1.5 text-xs text-zinc-600">
                   Instant cover art, exact duration, and 30s audio previews.
                 </p>
@@ -3142,22 +3134,17 @@ export function MusicTwinExperience() {
               </div>
 
               {/* Built-in Instant Song Search + Spotify Link Paste */}
-              <div className="relative">
+              <div>
                 <label htmlFor="quick-song-picker" className="sr-only">
                   Search songs or paste a Spotify song link
                 </label>
-                <Search
-                  aria-hidden="true"
-                  className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-zinc-300"
-                  strokeWidth={1.5}
-                />
-                <input
-                  ref={quickSearchInputRef}
+                <SearchInputWithDissolve
+                  inputRef={quickSearchInputRef}
                   id="quick-song-picker"
-                  type="search"
+                  surface="dark"
                   value={pickerQuery}
-                  onChange={(e) => {
-                    const val = e.target.value;
+                  loading={pickerSearching}
+                  onValueChange={(val) => {
                     setPickerQuery(val);
                     if (val.trim().length < 2) {
                       stopPreview("picker-");
@@ -3166,6 +3153,12 @@ export function MusicTwinExperience() {
                       lastAutoAddedLinkRef.current = null;
                     }
                   }}
+                  onClear={() => {
+                    stopPreview("picker-");
+                    setPickerResults([]);
+                    setPickerSource(null);
+                    lastAutoAddedLinkRef.current = null;
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
                       e.preventDefault();
@@ -3173,36 +3166,13 @@ export function MusicTwinExperience() {
                     }
                   }}
                   placeholder="Search a song, artist, or Spotify link"
-                  className={cn(
+                  clearLabel="Clear quick song search"
+                  inputClassName={cn(
                     "min-h-[44px] w-full rounded-full border border-white/25 bg-black/40 pr-11 pl-10 text-base text-white placeholder:text-zinc-400 focus-visible:border-white sm:text-sm",
                     focusRingOnDarkClasses
                   )}
+                  overlayClassName="text-base sm:text-sm"
                 />
-                {pickerSearching ? (
-                  <Loader2
-                    aria-hidden="true"
-                    className="pointer-events-none absolute top-1/2 right-3.5 h-4 w-4 -translate-y-1/2 animate-spin text-emerald-300"
-                    strokeWidth={1.75}
-                  />
-                ) : pickerQuery ? (
-                  <button
-                    type="button"
-                    aria-label="Clear quick song search"
-                    onClick={() => {
-                      stopPreview("picker-");
-                      setPickerQuery("");
-                      setPickerResults([]);
-                      setPickerSource(null);
-                      lastAutoAddedLinkRef.current = null;
-                    }}
-                    className={cn(
-                      "absolute top-1/2 right-0.5 inline-flex h-11 w-11 min-h-[44px] min-w-[44px] -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-zinc-300 hover:bg-white/10 hover:text-white",
-                      focusRingOnDarkClasses
-                    )}
-                  >
-                    <X aria-hidden="true" className="h-4 w-4" strokeWidth={1.5} />
-                  </button>
-                ) : null}
               </div>
 
               {/* Quick-pick artist chips or live song results */}
@@ -3480,42 +3450,23 @@ export function MusicTwinExperience() {
             })}
           </div>
 
-          <div className="relative w-full sm:w-72">
+          <div className="w-full sm:w-72">
             <label htmlFor="music-twin-search" className="sr-only">
               Search Music Twins
             </label>
-            <Search
-              aria-hidden="true"
-              className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-zinc-700"
-              strokeWidth={1.5}
-            />
-            <input
+            <SearchInputWithDissolve
               id="music-twin-search"
-              type="search"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onValueChange={setSearchQuery}
+              onClear={() => setLiveAnnouncement("Search cleared.")}
               placeholder="Search Angelites, artists, vibes..."
-              className={cn(
-                "min-h-[44px] w-full rounded-2xl border border-zinc-400 bg-white pr-11 pl-10 text-sm text-zinc-950 transition placeholder:text-zinc-600 focus-visible:border-zinc-950",
+              clearLabel="Clear search"
+              iconClassName="text-zinc-700"
+              inputClassName={cn(
+                "min-h-[44px] w-full rounded-2xl border border-zinc-400 bg-white pr-11 pl-10 text-sm text-zinc-950 placeholder:text-zinc-600 focus-visible:border-zinc-950",
                 focusRingClasses
               )}
             />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => {
-                  setSearchQuery("");
-                  setLiveAnnouncement("Search cleared.");
-                }}
-                aria-label="Clear search"
-                className={cn(
-                  "absolute top-1/2 right-0.5 inline-flex min-h-[44px] min-w-[44px] -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-zinc-700 transition hover:bg-zinc-100 hover:text-zinc-950",
-                  focusRingClasses
-                )}
-              >
-                <X aria-hidden="true" className="h-4 w-4" strokeWidth={1.5} />
-              </button>
-            )}
           </div>
         </div>
 
@@ -3543,20 +3494,11 @@ export function MusicTwinExperience() {
           </div>
         )}
 
-        {!twinsLoaded ? (
-          <div
-            aria-busy="true"
-            aria-label="Loading Music Twins"
-            className="grid grid-cols-1 gap-4 lg:grid-cols-2"
-          >
-            {[0, 1].map((slot) => (
-              <div
-                key={slot}
-                className="h-64 animate-pulse rounded-3xl bg-zinc-200/70"
-              />
-            ))}
-          </div>
-        ) : (
+        <SkeletonReveal
+          loading={!twinsLoaded}
+          skeleton={<MusicTwinSkeleton count={3} />}
+          label="Loading Music Twins..."
+        >
           <AnimatePresence mode="popLayout">
             {filteredTwins.length === 0 ? (
               <motion.div
@@ -3659,7 +3601,7 @@ export function MusicTwinExperience() {
               </div>
             )}
           </AnimatePresence>
-        )}
+        </SkeletonReveal>
       </section>
 
       <AnimatePresence>

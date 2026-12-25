@@ -1,9 +1,10 @@
 "use client";
 
 import { useEffect, useState, type ReactNode } from "react";
-import Image from "next/image";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { usePathname, useRouter } from "next/navigation";
 import { Navbar } from "@/components/Navbar";
+import { AppShellSkeleton, SkeletonBlock } from "@/components/SkeletonReveal";
 import { initPwaInstallCapture } from "@/lib/pwaInstall";
 import {
   clearStoredSession,
@@ -33,24 +34,25 @@ function hasMatchingSetupProfile(email: string): boolean {
   return profile.email.trim().toLowerCase() === email.trim().toLowerCase();
 }
 
-function SessionSplashOverlay({ message }: { message: string }) {
+function LoginSkeletonOverlay() {
   return (
-    <div className="fixed inset-0 z-[100] flex min-h-dvh flex-col items-center justify-center bg-white px-4 text-[#0F0F13]">
-      <div
-        role="status"
-        aria-live="polite"
-        className="flex flex-col items-center gap-4"
-      >
-        <Image
-          src="/logo/holyangel_logo.svg"
-          alt="Holy Angel University"
-          width={144}
-          height={144}
-          priority
-          unoptimized
-          className="h-32 w-32 object-contain sm:h-36 sm:w-36"
-        />
-        <p className="text-sm font-medium text-zinc-600">{message}</p>
+    <div
+      role="status"
+      aria-live="polite"
+      aria-busy="true"
+      className="flex min-h-dvh w-full items-center justify-center bg-[#FAFAFB] px-4"
+    >
+      <span className="sr-only">Checking your HAUmeyt session...</span>
+      <div className="w-full max-w-md space-y-5 rounded-3xl border border-zinc-200/80 bg-white p-7 shadow-sm">
+        <div className="flex flex-col items-center gap-3">
+          <SkeletonBlock className="h-16 w-16 rounded-full" />
+          <SkeletonBlock className="h-5 w-32 rounded-full" />
+          <SkeletonBlock className="h-3.5 w-52 rounded-full" />
+        </div>
+        <div className="space-y-3 pt-2">
+          <SkeletonBlock className="h-12 w-full rounded-2xl" />
+          <SkeletonBlock className="h-12 w-full rounded-full" />
+        </div>
       </div>
     </div>
   );
@@ -59,6 +61,7 @@ function SessionSplashOverlay({ message }: { message: string }) {
 export function AuthGate({ children }: AuthGateProps) {
   const pathname = usePathname();
   const router = useRouter();
+  const prefersReducedMotion = useReducedMotion();
   const [gateState, setGateState] = useState<GateState>("checking");
 
   const isLoginRoute =
@@ -146,9 +149,26 @@ export function AuthGate({ children }: AuthGateProps) {
     const isLoginReady = gateState === "login-ready";
     return (
       <>
-        {!isLoginReady && (
-          <SessionSplashOverlay message="Checking your HAUmeyt session..." />
-        )}
+        <AnimatePresence>
+          {!isLoginReady && (
+            <motion.div
+              key="login-skeleton-overlay"
+              initial={{ opacity: 1 }}
+              exit={
+                prefersReducedMotion
+                  ? { opacity: 0, transition: { duration: 0.14 } }
+                  : {
+                      opacity: 0,
+                      filter: "blur(4px)",
+                      transition: { duration: 0.22, ease: [0.22, 1, 0.36, 1] },
+                    }
+              }
+              className="fixed inset-0 z-[100] overflow-hidden bg-[#FAFAFB]"
+            >
+              <LoginSkeletonOverlay />
+            </motion.div>
+          )}
+        </AnimatePresence>
         <div
           aria-hidden={!isLoginReady}
           inert={!isLoginReady}
@@ -168,9 +188,26 @@ export function AuthGate({ children }: AuthGateProps) {
 
   return (
     <>
-      {!isAppReady && (
-        <SessionSplashOverlay message="Verifying HAU student session..." />
-      )}
+      <AnimatePresence>
+        {!isAppReady && (
+          <motion.div
+            key="app-skeleton-overlay"
+            initial={{ opacity: 1 }}
+            exit={
+              prefersReducedMotion
+                ? { opacity: 0, transition: { duration: 0.14 } }
+                : {
+                    opacity: 0,
+                    filter: "blur(4px)",
+                    transition: { duration: 0.24, ease: [0.22, 1, 0.36, 1] },
+                  }
+            }
+            className="fixed inset-0 z-[100] overflow-hidden bg-[#FAFAFB]"
+          >
+            <AppShellSkeleton pathname={pathname ?? "/"} />
+          </motion.div>
+        )}
+      </AnimatePresence>
       <div
         aria-hidden={!isAppReady}
         inert={!isAppReady}
@@ -187,13 +224,27 @@ export function AuthGate({ children }: AuthGateProps) {
           Skip to main content
         </a>
         {isAppReady && <Navbar />}
-        <main
+        <motion.main
           id="main-content"
           tabIndex={-1}
+          initial={false}
+          animate={
+            isAppReady
+              ? prefersReducedMotion
+                ? { opacity: 1 }
+                : { opacity: 1, y: 0 }
+              : prefersReducedMotion
+                ? { opacity: 0 }
+                : { opacity: 0, y: 6 }
+          }
+          transition={{
+            duration: prefersReducedMotion ? 0.12 : 0.28,
+            ease: [0.22, 1, 0.36, 1],
+          }}
           className="w-full min-w-0 flex-1 overflow-x-clip pb-28 focus:outline-none md:pb-0 md:pl-64"
         >
           {children}
-        </main>
+        </motion.main>
       </div>
     </>
   );

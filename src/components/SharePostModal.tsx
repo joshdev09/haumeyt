@@ -13,11 +13,12 @@ import {
   MapPin,
   MessageCircle,
   Repeat2,
-  Search,
   Send,
   Share2,
   X,
 } from "lucide-react";
+import { SearchInputWithDissolve } from "@/components/SearchInputWithDissolve";
+import { SkeletonBlock, SkeletonReveal } from "@/components/SkeletonReveal";
 import { cn, playAsmrSfx } from "@/lib/utils";
 import type { FeedPost, ShareRecipient } from "@/types";
 
@@ -342,21 +343,15 @@ export function SharePostModal({
                   )}
                 </div>
 
-                <div className="relative">
-                  <Search
-                    aria-hidden="true"
-                    className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-zinc-500"
-                    strokeWidth={1.5}
-                  />
-                  <input
-                    type="text"
-                    value={recipientQuery}
-                    onChange={(e) => setRecipientQuery(e.target.value)}
-                    placeholder="Search HAU classmates..."
-                    aria-label="Search HAU classmates"
-                    className="min-h-[44px] w-full rounded-xl border border-zinc-300 bg-zinc-50 py-2 pr-3 pl-9 text-base text-zinc-950 placeholder:text-zinc-500 outline-none focus:border-zinc-950 focus:bg-white sm:text-sm"
-                  />
-                </div>
+                <SearchInputWithDissolve
+                  value={recipientQuery}
+                  onValueChange={setRecipientQuery}
+                  placeholder="Search HAU classmates..."
+                  aria-label="Search HAU classmates"
+                  clearLabel="Clear classmate search"
+                  inputClassName="min-h-[44px] w-full rounded-xl border border-zinc-300 bg-zinc-50 pr-10 pl-10 text-base text-zinc-950 placeholder:text-zinc-500 focus:border-zinc-950 focus:bg-white sm:text-sm"
+                  overlayClassName="text-base sm:text-sm"
+                />
 
                 <input
                   type="text"
@@ -369,16 +364,28 @@ export function SharePostModal({
                 />
 
                 <div className="max-h-52 space-y-1.5 overflow-y-auto pr-0.5">
-                  {recipientsLoading && recipients.length === 0 ? (
-                    <div className="space-y-2">
-                      {[0, 1, 2].map((idx) => (
-                        <div
-                          key={idx}
-                          className="h-14 animate-pulse rounded-2xl border border-zinc-200 bg-zinc-50"
-                        />
-                      ))}
-                    </div>
-                  ) : filteredRecipients.length === 0 ? (
+                  <SkeletonReveal
+                    loading={recipientsLoading && recipients.length === 0}
+                    label="Loading classmates..."
+                    skeleton={
+                      <div className="space-y-2">
+                        {[0, 1, 2].map((idx) => (
+                          <div
+                            key={idx}
+                            className="flex items-center gap-3 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-2.5"
+                          >
+                            <SkeletonBlock className="h-9 w-9 shrink-0 rounded-full" />
+                            <div className="min-w-0 flex-1 space-y-1.5">
+                              <SkeletonBlock className="h-3.5 w-28 rounded-full" />
+                              <SkeletonBlock className="h-3 w-20 rounded-full" />
+                            </div>
+                            <SkeletonBlock className="h-8 w-16 shrink-0 rounded-full" />
+                          </div>
+                        ))}
+                      </div>
+                    }
+                  >
+                    {filteredRecipients.length === 0 ? (
                     <p className="rounded-2xl border border-dashed border-zinc-300 bg-zinc-50 px-3 py-4 text-center text-xs text-zinc-700">
                       No matching HAU classmates found.
                     </p>
@@ -438,6 +445,7 @@ export function SharePostModal({
                       );
                     })
                   )}
+                  </SkeletonReveal>
                 </div>
               </div>
 

@@ -31,7 +31,6 @@ import {
   Heart,
   MapPin,
   MessageCircle,
-  Music2,
   Pause,
   Play,
   Plus,
@@ -45,12 +44,18 @@ import {
   X,
 } from "lucide-react";
 import { CreatePostModal } from "@/components/CreatePostModal";
+import { HolographicMusicTwinCard } from "@/components/HolographicMusicTwinCard";
+import { NotificationBellButton } from "@/components/NotificationCenter";
 import { PostMediaViewer } from "@/components/PostMediaViewer";
 import {
   PostOwnerMenu,
   PostVisibilityBadge,
 } from "@/components/PostOwnerMenu";
 import { SharePostModal } from "@/components/SharePostModal";
+import {
+  FeedPostsSkeleton,
+  SkeletonReveal,
+} from "@/components/SkeletonReveal";
 import { StoryComposerModal } from "@/components/StoryComposerModal";
 import { rankRandomizedFeedPosts } from "@/lib/feedAlgorithm";
 import { shouldUnoptimizeImage } from "@/lib/mediaUtils";
@@ -59,13 +64,13 @@ import {
   SEED_CAMPUS_EVENTS,
   SEED_POSTS,
   SEED_STORIES,
-  SEED_TAP_STUDENTS,
 } from "@/lib/db";
 import {
   cn,
   extractPostHashtags,
   getStoredProfile,
   playAsmrSfx,
+  profileHrefFromHandle,
   subscribeStoredProfile,
   tokenizeHashtagText,
 } from "@/lib/utils";
@@ -290,21 +295,38 @@ function ReplyItemRow({
             : "bg-zinc-50"
       )}
     >
-      <Image
-        src={reply.avatarUrl}
-        alt={reply.authorName}
-        width={26}
-        height={26}
-        unoptimized
-        className="mt-0.5 h-6 w-6 shrink-0 rounded-full object-cover"
-      />
+      <Link
+        href={profileHrefFromHandle(reply.handle)}
+        onClick={() => playAsmrSfx("tap")}
+        className="mt-0.5 shrink-0 rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+      >
+        <Image
+          src={reply.avatarUrl}
+          alt={reply.authorName}
+          width={26}
+          height={26}
+          unoptimized
+          className="h-6 w-6 rounded-full object-cover"
+        />
+      </Link>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-          <span className="text-xs font-semibold text-zinc-900">
+          <Link
+            href={profileHrefFromHandle(reply.handle)}
+            onClick={() => playAsmrSfx("tap")}
+            className="text-xs font-semibold text-zinc-900 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+          >
             {reply.authorName}
-          </span>
+          </Link>
           <span className="text-[11px] text-zinc-600">
-            {reply.handle} · {reply.createdAt}
+            <Link
+              href={profileHrefFromHandle(reply.handle)}
+              onClick={() => playAsmrSfx("tap")}
+              className="hover:text-zinc-950 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+            >
+              {reply.handle}
+            </Link>{" "}
+            · {reply.createdAt}
           </span>
         </div>
 
@@ -409,6 +431,7 @@ export function FeedExperience() {
   );
   const [musicTwinsUnlocked, setMusicTwinsUnlocked] = useState(false);
   const [musicTwinLoaded, setMusicTwinLoaded] = useState(false);
+  const [feedHydrated, setFeedHydrated] = useState(false);
 
   const updateStoriesScrollState = useCallback(() => {
     const el = storiesRailRef.current;
@@ -612,6 +635,7 @@ export function FeedExperience() {
           if (Array.isArray(cachedPosts) && cachedPosts.length > 0) {
             hadCachedPosts = true;
             setPosts(cachedPosts);
+            setFeedHydrated(true);
             const cachedReposts: Record<string, boolean> = {};
             cachedPosts.forEach((item) => {
               if (item.repostedByMe) cachedReposts[item.id] = true;
@@ -742,6 +766,10 @@ export function FeedExperience() {
             setPosts(randomized);
             focusDeepLinkedPostRef.current(randomized);
           }
+        }
+      } finally {
+        if (!cancelled) {
+          setFeedHydrated(true);
         }
       }
     }
@@ -1809,7 +1837,7 @@ export function FeedExperience() {
   const featuredEvent = SEED_CAMPUS_EVENTS[0];
 
   return (
-    <div className="mx-auto w-full max-w-6xl overflow-x-clip px-0 py-2 sm:px-4 sm:py-5 lg:px-8 lg:py-6">
+    <div className="mx-auto w-full max-w-6xl overflow-x-clip px-0 py-2 sm:px-4 sm:py-5 md:pt-0 lg:px-8 lg:pt-0 lg:pb-6">
       <div
         role="status"
         aria-live="polite"
@@ -1826,10 +1854,13 @@ export function FeedExperience() {
           className="mx-auto w-full min-w-0 max-w-2xl space-y-3.5 px-3 sm:space-y-4 sm:px-0 lg:mx-0"
         >
           {/* Header Strip */}
-          <div className="-mb-3.5 flex items-center justify-between gap-2 px-0.5 sm:-mb-4 md:mb-0">
+          <div className="-mb-3.5 flex items-center justify-between gap-2 px-0.5 sm:-mb-4 md:sticky md:top-0 md:z-20 md:-mx-2 md:mb-0 md:border-b md:border-zinc-200/75 md:bg-[#FAFAFB]/90 md:px-2 md:py-3 md:backdrop-blur-md">
             <h1 className="sr-only truncate text-lg font-bold tracking-tight text-zinc-950 md:not-sr-only sm:text-xl">
               HAUmeyt
             </h1>
+            <div className="hidden md:flex">
+              <NotificationBellButton />
+            </div>
           </div>
 
           {/* IG-Style Stories Tray */}
@@ -2159,8 +2190,13 @@ export function FeedExperience() {
           </div>
 
           {/* Posts Feed List */}
-          <div className="space-y-3 sm:space-y-3.5">
-            <AnimatePresence initial={false} mode="popLayout">
+          <SkeletonReveal
+            loading={!feedHydrated}
+            skeleton={<FeedPostsSkeleton count={3} />}
+            label="Loading campus feed..."
+          >
+            <div className="space-y-3 sm:space-y-3.5">
+              <AnimatePresence initial={false} mode="popLayout">
               {filteredPosts.length === 0 ? (
                 <motion.div
                   key="empty-feed"
@@ -2216,21 +2252,37 @@ export function FeedExperience() {
                               <EyeOff className="h-4 w-4" strokeWidth={1.5} />
                             </div>
                           ) : (
-                            <Image
-                              src={post.authorAvatar}
-                              alt={post.authorName}
-                              width={40}
-                              height={40}
-                              unoptimized
-                              className="h-10 w-10 shrink-0 rounded-full object-cover ring-1 ring-zinc-200"
-                            />
+                            <Link
+                              href={profileHrefFromHandle(post.authorHandle)}
+                              onClick={() => playAsmrSfx("tap")}
+                              className="shrink-0 rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                            >
+                              <Image
+                                src={post.authorAvatar}
+                                alt={post.authorName}
+                                width={40}
+                                height={40}
+                                unoptimized
+                                className="h-10 w-10 rounded-full object-cover ring-1 ring-zinc-200 transition hover:opacity-90"
+                              />
+                            </Link>
                           )}
 
                           <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="truncate text-sm font-semibold text-zinc-950">
-                                {isAnon ? "Anonymous Angelite" : post.authorName}
-                              </span>
+                              {isAnon ? (
+                                <span className="truncate text-sm font-semibold text-zinc-950">
+                                  Anonymous Angelite
+                                </span>
+                              ) : (
+                                <Link
+                                  href={profileHrefFromHandle(post.authorHandle)}
+                                  onClick={() => playAsmrSfx("tap")}
+                                  className="truncate text-sm font-semibold text-zinc-950 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                                >
+                                  {post.authorName}
+                                </Link>
+                              )}
                               {!isAnon && (
                                 <span
                                   aria-label="Verified Angelite"
@@ -2247,7 +2299,18 @@ export function FeedExperience() {
                             </div>
                             <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 truncate text-xs text-zinc-600">
                               <span>
-                                {post.authorHandle} · {post.authorCollege} ·{" "}
+                                {isAnon ? (
+                                  post.authorHandle
+                                ) : (
+                                  <Link
+                                    href={profileHrefFromHandle(post.authorHandle)}
+                                    onClick={() => playAsmrSfx("tap")}
+                                    className="hover:text-zinc-950 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                                  >
+                                    {post.authorHandle}
+                                  </Link>
+                                )}{" "}
+                                · {post.authorCollege} ·{" "}
                                 <Link
                                   href={`/post/${encodeURIComponent(post.id)}`}
                                   onClick={() => playAsmrSfx("click")}
@@ -2712,13 +2775,14 @@ export function FeedExperience() {
                 })
               )}
             </AnimatePresence>
-          </div>
+            </div>
+          </SkeletonReveal>
         </section>
 
         {/* Sticky Right Campus Pulse Rail (lg+ Desktop) */}
         <aside
           aria-label="Campus highlights"
-          className="sticky top-6 hidden w-80 shrink-0 space-y-4 lg:block xl:w-[336px]"
+          className="subtle-scrollbar sticky top-6 hidden max-h-[calc(100dvh-1.5rem)] w-80 shrink-0 space-y-4 overflow-y-auto overscroll-contain pr-1 pb-6 lg:block xl:w-[336px]"
         >
           {/* 1. Quick Tap ID Card */}
           <Link
@@ -2751,144 +2815,14 @@ export function FeedExperience() {
                 strokeWidth={1.5}
               />
             </div>
-
-            <div className="mt-3 flex items-center justify-between rounded-2xl bg-zinc-50 px-3 py-2">
-              <div className="flex -space-x-2">
-                {SEED_TAP_STUDENTS.map((stu) => (
-                  <Image
-                    key={stu.id}
-                    src={stu.avatarUrl}
-                    alt={stu.firstName}
-                    width={26}
-                    height={26}
-                    unoptimized
-                    className="h-6 w-6 rounded-full border-2 border-white object-cover"
-                  />
-                ))}
-              </div>
-              <span className="text-xs font-medium tabular-nums text-zinc-700">
-                {SEED_TAP_STUDENTS.length} verified nearby
-              </span>
-            </div>
           </Link>
 
-          {/* 2. Top Music Twin Match Card */}
-          <Link
-            href="/music"
-            onClick={() => playAsmrSfx("click")}
-            className="group block rounded-3xl border border-zinc-200/80 bg-white p-4 shadow-2xs transition hover:border-zinc-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="inline-flex items-center gap-2 text-sm font-bold text-zinc-950">
-                <Music2 aria-hidden="true" className="h-4 w-4 text-emerald-700" strokeWidth={1.5} />
-                Top Music Twin
-              </h2>
-              {!musicTwinLoaded ? (
-                <span
-                  aria-hidden="true"
-                  className="h-5 w-20 animate-pulse rounded-full bg-zinc-100"
-                />
-              ) : topMusicTwin ? (
-                musicTwinsUnlocked && topMusicTwin.matchPercent >= 0 ? (
-                  <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-bold tabular-nums text-emerald-800">
-                    {topMusicTwin.matchPercent}% Match
-                  </span>
-                ) : (
-                  <span className="rounded-full bg-zinc-100 px-2.5 py-0.5 text-xs font-semibold text-zinc-700">
-                    Set up to unlock
-                  </span>
-                )
-              ) : null}
-            </div>
-
-            {!musicTwinLoaded ? (
-              <div aria-busy="true" className="mt-3 space-y-3">
-                <div className="flex items-center gap-3">
-                  <div className="h-11 w-11 shrink-0 animate-pulse rounded-full bg-zinc-100" />
-                  <div className="min-w-0 flex-1 space-y-1.5">
-                    <div className="h-3.5 w-28 animate-pulse rounded bg-zinc-100" />
-                    <div className="h-3 w-40 animate-pulse rounded bg-zinc-100" />
-                  </div>
-                </div>
-                <div className="h-14 w-full animate-pulse rounded-2xl bg-zinc-100" />
-              </div>
-            ) : topMusicTwin ? (
-              <>
-                <div className="mt-3 flex items-center gap-3">
-                  <Image
-                    src={topMusicTwin.avatarUrl}
-                    alt={topMusicTwin.name}
-                    width={44}
-                    height={44}
-                    unoptimized={shouldUnoptimizeImage(topMusicTwin.avatarUrl)}
-                    className="h-11 w-11 rounded-full object-cover ring-1 ring-zinc-200"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-semibold text-zinc-950">
-                      {topMusicTwin.name}
-                    </p>
-                    <p className="truncate text-xs text-zinc-600">
-                      {topMusicTwin.college} · {topMusicTwin.listeningAura}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="mt-3 flex items-center gap-2.5 rounded-2xl bg-zinc-950 p-2.5 text-white">
-                  {topMusicTwin.topTrack.artworkUrl ? (
-                    <Image
-                      src={topMusicTwin.topTrack.artworkUrl}
-                      alt=""
-                      width={36}
-                      height={36}
-                      unoptimized={shouldUnoptimizeImage(
-                        topMusicTwin.topTrack.artworkUrl
-                      )}
-                      className="h-9 w-9 shrink-0 rounded-xl object-cover"
-                    />
-                  ) : (
-                    <div
-                      aria-hidden="true"
-                      className={cn(
-                        "flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br",
-                        topMusicTwin.topTrack.albumColor
-                      )}
-                    >
-                      <Music2 className="h-4 w-4 text-white" strokeWidth={1.5} />
-                    </div>
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-xs font-semibold">
-                      {topMusicTwin.topTrack.title}
-                    </p>
-                    <p className="truncate text-xs text-zinc-200">
-                      {topMusicTwin.topTrack.artist}
-                    </p>
-                  </div>
-                  <ArrowUpRight
-                    aria-hidden="true"
-                    className="h-4 w-4 shrink-0 text-zinc-300 transition group-hover:text-white"
-                    strokeWidth={1.5}
-                  />
-                </div>
-              </>
-            ) : (
-              <>
-                <p className="mt-2.5 text-xs leading-relaxed text-zinc-600">
-                  {musicTwinsUnlocked
-                    ? "No other Angelites have set up a Music Card yet. Refine your rotation or check back soon."
-                    : "Pick your Anthem and On Repeat songs to unlock your Top Music Twin match."}
-                </p>
-                <div className="mt-3 flex items-center justify-between gap-2.5 rounded-2xl bg-zinc-950 px-3.5 py-2.5 text-white">
-                  <span className="text-xs font-semibold">Open Music Twin</span>
-                  <ArrowUpRight
-                    aria-hidden="true"
-                    className="h-4 w-4 shrink-0 text-zinc-300 transition group-hover:text-white"
-                    strokeWidth={1.5}
-                  />
-                </div>
-              </>
-            )}
-          </Link>
+          {/* 2. Top Music Twin Holographic Match Card */}
+          <HolographicMusicTwinCard
+            topMusicTwin={topMusicTwin}
+            musicTwinLoaded={musicTwinLoaded}
+            musicTwinsUnlocked={musicTwinsUnlocked}
+          />
 
           {/* 3. Trending Posts by Hashtag Engagement */}
           <section
@@ -3217,7 +3151,15 @@ export function FeedExperience() {
                 </div>
 
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-2.5">
+                  <Link
+                    href={profileHrefFromHandle(activeStory.handle)}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={() => {
+                      playAsmrSfx("tap");
+                      closeStoryViewer();
+                    }}
+                    className="flex min-w-0 items-center gap-2.5 rounded-full pr-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+                  >
                     <Image
                       src={activeStory.avatarUrl}
                       alt={activeStory.authorName}
@@ -3228,7 +3170,7 @@ export function FeedExperience() {
                     />
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
-                        <p className="truncate text-sm font-bold text-white">
+                        <p className="truncate text-sm font-bold text-white hover:underline">
                           {activeStory.authorName}
                         </p>
                         <span className="rounded-full bg-black/35 px-2 py-0.5 text-[10px] font-semibold text-white">
@@ -3239,7 +3181,7 @@ export function FeedExperience() {
                         {activeStory.handle} · {activeStory.postedAt}
                       </p>
                     </div>
-                  </div>
+                  </Link>
 
                   <div
                     className="flex shrink-0 items-center gap-1.5"
