@@ -185,6 +185,7 @@ export function OnboardingExperience() {
     "idle"
   );
   const [otpFeedback, setOtpFeedback] = useState<string | null>(null);
+  const verifyingStepOtpRef = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -666,15 +667,20 @@ export function OnboardingExperience() {
     }
   }
 
-  async function handleVerifyStepOtp() {
+  async function handleVerifyStepOtp(codeOverride?: string) {
+    if (verifyingStepOtpRef.current || otpBusy === "verifying") return;
+
     const normalized = email.trim().toLowerCase();
-    const cleanedCode = otpCodeInput.trim();
+    const cleanedCode = (
+      typeof codeOverride === "string" ? codeOverride : otpCodeInput
+    ).trim();
     if (!/^\d{6}$/.test(cleanedCode)) {
       playAsmrSfx("tap", sfxEnabled);
       setStepError("Enter the 6 digit verification code.");
       return;
     }
 
+    verifyingStepOtpRef.current = true;
     setStepError(null);
     setOtpBusy("verifying");
     playAsmrSfx("click", sfxEnabled);
@@ -716,6 +722,7 @@ export function OnboardingExperience() {
     } catch {
       setStepError("Network error while verifying code.");
     } finally {
+      verifyingStepOtpRef.current = false;
       setOtpBusy("idle");
     }
   }
@@ -1147,15 +1154,41 @@ export function OnboardingExperience() {
                             <input
                               type="text"
                               inputMode="numeric"
+                              autoComplete="one-time-code"
                               aria-label="Verification code"
                               maxLength={6}
+                              readOnly={otpBusy === "verifying"}
                               value={otpCodeInput}
+                              onPaste={(e) => {
+                                if (verifyingStepOtpRef.current || otpBusy === "verifying") {
+                                  return;
+                                }
+                                const pastedDigits = e.clipboardData
+                                  .getData("text")
+                                  .replace(/\D/g, "")
+                                  .slice(0, 6);
+                                if (!pastedDigits) return;
+                                e.preventDefault();
+                                playAsmrSfx("select", sfxEnabled);
+                                setStepError(null);
+                                setOtpCodeInput(pastedDigits);
+                                if (pastedDigits.length === 6) {
+                                  void handleVerifyStepOtp(pastedDigits);
+                                }
+                              }}
                               onChange={(e) => {
+                                if (verifyingStepOtpRef.current || otpBusy === "verifying") {
+                                  return;
+                                }
                                 playAsmrSfx("type", sfxEnabled);
                                 setStepError(null);
-                                setOtpCodeInput(
-                                  e.target.value.replace(/\D/g, "").slice(0, 6)
-                                );
+                                const cleaned = e.target.value
+                                  .replace(/\D/g, "")
+                                  .slice(0, 6);
+                                setOtpCodeInput(cleaned);
+                                if (cleaned.length === 6) {
+                                  void handleVerifyStepOtp(cleaned);
+                                }
                               }}
                               placeholder="Enter 6 digit code"
                               className="min-h-[48px] min-w-0 flex-1 rounded-xl border border-zinc-300 bg-white px-3.5 py-2.5 font-mono text-base tracking-[0.2em] text-[#0F0F13] outline-none placeholder:text-zinc-500 focus:border-zinc-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] sm:min-h-[44px] sm:text-sm"
@@ -1166,7 +1199,7 @@ export function OnboardingExperience() {
                                 otpBusy !== "idle" || otpCodeInput.length < 6
                               }
                               aria-busy={otpBusy === "verifying"}
-                              onClick={handleVerifyStepOtp}
+                              onClick={() => void handleVerifyStepOtp()}
                               className="min-h-[44px] w-full shrink-0 rounded-xl bg-[#7B1113] px-5 py-2.5 text-xs font-semibold text-white transition hover:bg-[#650e10] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] disabled:opacity-50 sm:w-auto"
                             >
                               {otpBusy === "verifying"

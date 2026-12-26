@@ -69,6 +69,7 @@ export function LoginExperience() {
 
   const [otpDigits, setOtpDigits] = useState<string[]>(["", "", "", "", "", ""]);
   const otpInputRefs = useRef<Array<HTMLInputElement | null>>([]);
+  const verifyingOtpRef = useRef(false);
 
   const pwaState = useSyncExternalStore(
     subscribePwaInstall,
@@ -209,7 +210,7 @@ export function LoginExperience() {
   }
 
   async function verifySixDigitCode(codeToVerify: string) {
-    if (!otpChallenge || isVerifyingOtp) return;
+    if (!otpChallenge || isVerifyingOtp || verifyingOtpRef.current) return;
 
     if (!/^\d{6}$/.test(codeToVerify)) {
       playAsmrSfx("tap");
@@ -217,6 +218,7 @@ export function LoginExperience() {
       return;
     }
 
+    verifyingOtpRef.current = true;
     setIsVerifyingOtp(true);
     setAuthError(null);
     playAsmrSfx("click");
@@ -236,6 +238,7 @@ export function LoginExperience() {
 
       if (!response.ok || !data.ok || !data.verified) {
         setAuthError(data.error ?? "Invalid or expired verification code.");
+        verifyingOtpRef.current = false;
         setIsVerifyingOtp(false);
         return;
       }
@@ -278,11 +281,14 @@ export function LoginExperience() {
       router.push(hasMatchingProfile ? "/" : "/onboarding");
     } catch {
       setAuthError("Network error while verifying your 6-digit code.");
+      verifyingOtpRef.current = false;
       setIsVerifyingOtp(false);
     }
   }
 
   function handleDigitChange(index: number, rawValue: string) {
+    if (isVerifyingOtp || verifyingOtpRef.current) return;
+
     const cleaned = rawValue.replace(/\D/g, "");
     if (!cleaned) {
       const next = [...otpDigits];
@@ -301,14 +307,23 @@ export function LoginExperience() {
         next[idx] = char;
       });
       setOtpDigits(next);
-      const focusIdx = Math.min(5, pasted.length);
+      const focusIdx = Math.min(5, Math.max(0, pasted.length - 1));
       otpInputRefs.current[focusIdx]?.focus();
+      if (pasted.length === 6) {
+        void verifySixDigitCode(next.join(""));
+      }
       return;
     }
 
     const next = [...otpDigits];
     next[index] = cleaned;
     setOtpDigits(next);
+
+    const nextCode = next.join("");
+    if (/^\d{6}$/.test(nextCode)) {
+      void verifySixDigitCode(nextCode);
+      return;
+    }
 
     if (index < 5) {
       otpInputRefs.current[index + 1]?.focus();
@@ -329,6 +344,8 @@ export function LoginExperience() {
   }
 
   function handleDigitPaste(event: React.ClipboardEvent<HTMLInputElement>) {
+    if (isVerifyingOtp || verifyingOtpRef.current) return;
+
     const pastedDigits = event.clipboardData
       .getData("text")
       .replace(/\D/g, "")
@@ -344,8 +361,12 @@ export function LoginExperience() {
     });
     setOtpDigits(next);
 
-    const focusIdx = Math.min(5, pastedDigits.length);
+    const focusIdx = Math.min(5, pastedDigits.length - 1);
     otpInputRefs.current[focusIdx]?.focus();
+
+    if (pastedDigits.length === 6) {
+      void verifySixDigitCode(pastedDigits);
+    }
   }
 
   const combinedOtp = otpDigits.join("");
@@ -552,6 +573,7 @@ export function LoginExperience() {
                           inputMode="numeric"
                           autoComplete={index === 0 ? "one-time-code" : "off"}
                           maxLength={6}
+                          readOnly={isVerifyingOtp}
                           aria-label={`Verification digit ${index + 1}`}
                           value={digit}
                           onChange={(e) =>
