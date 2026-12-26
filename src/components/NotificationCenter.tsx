@@ -10,6 +10,7 @@ import {
   CheckCheck,
   Heart,
   IdCard,
+  Loader2,
   MessageCircle,
   Repeat2,
   UserPlus,
@@ -17,6 +18,12 @@ import {
 } from "lucide-react";
 import { SkeletonBlock, SkeletonReveal } from "@/components/SkeletonReveal";
 import { shouldUnoptimizeImage } from "@/lib/mediaUtils";
+import {
+  disableDevicePushNotifications,
+  enableDevicePushNotifications,
+  getActivePushSubscription,
+  getPushEnvironment,
+} from "@/lib/pushNotifications";
 import {
   NOTIFICATION_BUCKET_ORDER,
   formatGroupedActorsLabel,
@@ -308,8 +315,10 @@ const FILTER_OPTIONS: Array<{ id: NotificationFilter; label: string }> = [
 
 export function NotificationBellButton({
   className,
+  variant = "icon",
 }: {
   className?: string;
+  variant?: "icon" | "nav-item";
 }) {
   const router = useRouter();
   const prefersReducedMotion = useReducedMotion();
@@ -330,6 +339,11 @@ export function NotificationBellButton({
     null
   );
   const [liveAnnouncement, setLiveAnnouncement] = useState("");
+  const [pushStatus, setPushStatus] = useState<
+    "checking" | "enabled" | "disabled" | "denied" | "ios-install" | "unsupported"
+  >("checking");
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushError, setPushError] = useState<string | null>(null);
 
   const triggerButtonRef = useRef<HTMLButtonElement | null>(null);
   const drawerRef = useRef<HTMLDivElement | null>(null);
@@ -340,6 +354,70 @@ export function NotificationBellButton({
     replies: null,
     follows: null,
   });
+
+  useEffect(() => {
+    if (!pushError) return;
+    const timer = window.setTimeout(() => setPushError(null), 4500);
+    return () => window.clearTimeout(timer);
+  }, [pushError]);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    void Promise.resolve().then(async () => {
+      const env = getPushEnvironment();
+      if (cancelled) return;
+      if (env.needsIosInstall) {
+        setPushStatus("ios-install");
+        return;
+      }
+      if (!env.supported) {
+        setPushStatus("unsupported");
+        return;
+      }
+      if (env.permission === "denied") {
+        setPushStatus("denied");
+        return;
+      }
+      const existing = await getActivePushSubscription();
+      if (cancelled) return;
+      setPushStatus(existing ? "enabled" : "disabled");
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+
+  async function handleToggleDevicePush() {
+    if (pushBusy) return;
+    playAsmrSfx("tap");
+    setPushBusy(true);
+    setPushError(null);
+
+    if (pushStatus === "enabled") {
+      const result = await disableDevicePushNotifications();
+      if (result.ok) {
+        setPushStatus("disabled");
+        setLiveAnnouncement("Device notifications turned off.");
+      } else {
+        setPushError(result.error ?? "Unable to turn off notifications.");
+      }
+      setPushBusy(false);
+      return;
+    }
+
+    const result = await enableDevicePushNotifications();
+    if (result.ok) {
+      setPushStatus("enabled");
+      setLiveAnnouncement("Device notifications enabled.");
+    } else if (result.permission === "denied") {
+      setPushStatus("denied");
+      setPushError(result.error ?? "Notifications are blocked in settings.");
+    } else {
+      setPushError(result.error ?? "Unable to enable device notifications.");
+    }
+    setPushBusy(false);
+  }
 
   function closeDrawer(restoreFocus = true) {
     setOpen(false);
@@ -506,33 +584,74 @@ export function NotificationBellButton({
 
   return (
     <>
-      <button
-        ref={triggerButtonRef}
-        type="button"
-        onClick={() => void handleOpen()}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-controls={open ? "notifications-drawer" : undefined}
-        aria-label={
-          unreadCount > 0
-            ? `Notifications, ${unreadCount} unread`
-            : "Notifications"
-        }
-        className={cn(
-          "relative inline-flex h-11 w-11 min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-full text-zinc-900 transition hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]",
-          className
-        )}
-      >
-        <Bell aria-hidden="true" className="h-[22px] w-[22px]" strokeWidth={1.75} />
-        {unreadCount > 0 && (
-          <span
+      {variant === "nav-item" ? (
+        <button
+          ref={triggerButtonRef}
+          type="button"
+          onClick={() => void handleOpen()}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          aria-controls={open ? "notifications-drawer" : undefined}
+          aria-label={
+            unreadCount > 0
+              ? `Notifications, ${unreadCount} unread`
+              : "Notifications"
+          }
+          className={cn(
+            "relative flex min-h-[44px] w-full cursor-pointer items-center gap-3.5 rounded-2xl px-3.5 py-2.5 text-left text-sm font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]",
+            open
+              ? "bg-zinc-100 text-zinc-950"
+              : "text-zinc-600 hover:bg-zinc-100/80 hover:text-zinc-950",
+            className
+          )}
+        >
+          <Bell
             aria-hidden="true"
-            className="pointer-events-none absolute top-1.5 right-1.5 inline-flex min-h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[#7B1113] px-1 text-[10px] font-bold leading-none text-white ring-2 ring-white tabular-nums"
-          >
-            {badgeText}
-          </span>
-        )}
-      </button>
+            className={cn(
+              "h-5 w-5 shrink-0",
+              open ? "text-[#7B1113]" : "text-zinc-600"
+            )}
+            strokeWidth={1.5}
+          />
+          <span className="flex-1 truncate">Notifications</span>
+          {unreadCount > 0 && (
+            <span
+              aria-hidden="true"
+              className="inline-flex min-h-[20px] min-w-[20px] shrink-0 items-center justify-center rounded-full bg-[#7B1113] px-1.5 text-[11px] font-bold leading-none text-white tabular-nums"
+            >
+              {badgeText}
+            </span>
+          )}
+        </button>
+      ) : (
+        <button
+          ref={triggerButtonRef}
+          type="button"
+          onClick={() => void handleOpen()}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          aria-controls={open ? "notifications-drawer" : undefined}
+          aria-label={
+            unreadCount > 0
+              ? `Notifications, ${unreadCount} unread`
+              : "Notifications"
+          }
+          className={cn(
+            "relative inline-flex h-11 w-11 min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-full text-zinc-900 transition hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]",
+            className
+          )}
+        >
+          <Bell aria-hidden="true" className="h-[22px] w-[22px]" strokeWidth={1.75} />
+          {unreadCount > 0 && (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute top-1.5 right-1.5 inline-flex min-h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[#7B1113] px-1 text-[10px] font-bold leading-none text-white ring-2 ring-white tabular-nums"
+            >
+              {badgeText}
+            </span>
+          )}
+        </button>
+      )}
 
       {isClient && typeof document !== "undefined"
         ? createPortal(
@@ -656,6 +775,90 @@ export function NotificationBellButton({
                         );
                       })}
                     </div>
+
+                    {/* Device Push Notification Toggle (Mobile & Desktop PWA) */}
+                    {pushStatus !== "unsupported" && (
+                      <div className="border-b border-zinc-200 bg-[#FAFAFB] px-4 py-2.5">
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <Image
+                              src="/icons/icon-192.png"
+                              alt=""
+                              aria-hidden="true"
+                              width={28}
+                              height={28}
+                              unoptimized
+                              className="h-7 w-7 shrink-0 rounded-lg border border-zinc-200 bg-white object-contain"
+                            />
+                            <div className="min-w-0">
+                              <p className="truncate text-xs font-semibold text-zinc-950">
+                                Device Notifications
+                              </p>
+                              <p className="truncate text-[11px] text-zinc-700">
+                                {pushStatus === "enabled"
+                                  ? "Alerts enabled on this device"
+                                  : pushStatus === "ios-install"
+                                    ? "Install to Home Screen for iPhone alerts"
+                                    : pushStatus === "denied"
+                                      ? "Blocked in browser settings"
+                                      : "Get alerts for likes, replies, and DMs"}
+                              </p>
+                            </div>
+                          </div>
+
+                          {pushStatus === "enabled" || pushStatus === "disabled" ? (
+                            <button
+                              type="button"
+                              disabled={pushBusy}
+                              onClick={() => void handleToggleDevicePush()}
+                              className={cn(
+                                "inline-flex min-h-[38px] shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full px-3.5 text-xs font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] disabled:opacity-60",
+                                pushStatus === "enabled"
+                                  ? "border border-zinc-400 bg-white text-zinc-900 hover:bg-zinc-100"
+                                  : "bg-[#7B1113] text-white hover:bg-[#5E0D0F]"
+                              )}
+                            >
+                              {pushBusy && (
+                                <Loader2
+                                  aria-hidden="true"
+                                  className="h-3.5 w-3.5 animate-spin"
+                                  strokeWidth={1.75}
+                                />
+                              )}
+                              <span>
+                                {pushStatus === "enabled" ? "Turn Off" : "Turn On"}
+                              </span>
+                            </button>
+                          ) : null}
+                        </div>
+
+                        <AnimatePresence initial={false}>
+                          {pushError && (
+                            <motion.p
+                              key={pushError}
+                              role="alert"
+                              initial={
+                                prefersReducedMotion
+                                  ? { opacity: 0 }
+                                  : { opacity: 0, y: 4 }
+                              }
+                              animate={{ opacity: 1, y: 0 }}
+                              exit={
+                                prefersReducedMotion
+                                  ? { opacity: 0 }
+                                  : { opacity: 0, y: -4 }
+                              }
+                              transition={{
+                                duration: prefersReducedMotion ? 0.15 : 0.25,
+                              }}
+                              className="mt-2 rounded-xl border border-rose-300 bg-rose-50 px-3 py-1.5 text-[11px] font-medium text-rose-900"
+                            >
+                              {pushError}
+                            </motion.p>
+                          )}
+                        </AnimatePresence>
+                      </div>
+                    )}
 
                     {/* Notification List */}
                     <div

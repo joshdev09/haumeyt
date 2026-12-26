@@ -413,7 +413,7 @@ export function PublicProfileExperience() {
                   </button>
 
                   <Link
-                    href="/messages"
+                    href={`/messages?to=${encodeURIComponent(profile.handle.replace(/^@+/, ""))}`}
                     onClick={() => playAsmrSfx("tap")}
                     className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-full border border-white/25 bg-white/10 px-4 py-2 text-xs font-semibold text-white transition hover:bg-white/20 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
                   >

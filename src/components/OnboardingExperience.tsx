@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
@@ -10,12 +10,15 @@ import {
   ArrowRight,
   Check,
   ChevronDown,
+  CreditCard,
   GraduationCap,
+  Loader2,
   Plus,
   ShieldCheck,
   UserCheck,
   Volume2,
   VolumeX,
+  Wifi,
   X,
 } from "lucide-react";
 import { SearchInputWithDissolve } from "@/components/SearchInputWithDissolve";
@@ -42,15 +45,68 @@ import { AvatarGallery } from "@/components/AvatarGallery";
 import { ConfettiCanvas } from "@/components/ConfettiCanvas";
 import type { HauCollege, UserProfile } from "@/types";
 
-type StepNumber = 1 | 2 | 3 | 4 | 5;
+type StepNumber = 1 | 2 | 3 | 4 | 5 | 6;
 
 const STEP_LABELS: Array<{ step: StepNumber; title: string }> = [
   { step: 1, title: "Identity" },
   { step: 2, title: "Academic" },
   { step: 3, title: "Avatar" },
   { step: 4, title: "Interests" },
-  { step: 5, title: "Congrats" },
+  { step: 5, title: "RFID ID" },
+  { step: 6, title: "Congrats" },
 ];
+
+const PLACEHOLDER_RFID_TAG = "hau-2026-0418";
+
+interface WebNdefRecord {
+  recordType: string;
+  data?: DataView;
+}
+
+interface WebNdefReadingEvent {
+  serialNumber: string;
+  message: {
+    records: WebNdefRecord[];
+  };
+}
+
+interface WebNdefReader {
+  scan: (options?: { signal?: AbortSignal }) => Promise<void>;
+  addEventListener: (
+    type: "reading" | "readingerror",
+    listener: (event: WebNdefReadingEvent) => void
+  ) => void;
+  removeEventListener?: (
+    type: "reading" | "readingerror",
+    listener: (event: WebNdefReadingEvent) => void
+  ) => void;
+}
+
+interface WindowWithNdef extends Window {
+  NDEFReader?: new () => WebNdefReader;
+}
+
+function readNfcSupported(): boolean {
+  if (typeof window === "undefined") return false;
+  return "NDEFReader" in window;
+}
+
+function subscribeNoop(): () => void {
+  return () => {};
+}
+
+function decodeNdefTextRecord(records: WebNdefRecord[]): string {
+  for (const record of records) {
+    if (record.recordType === "text" && record.data) {
+      try {
+        return new TextDecoder().decode(record.data).trim();
+      } catch {
+        return "";
+      }
+    }
+  }
+  return "";
+}
 
 type VibeCategory =
   | "All"
@@ -75,6 +131,7 @@ interface FormOverrides {
   course?: string;
   avatarUrl?: string;
   interests?: string[];
+  rfidTagId?: string;
 }
 
 const stepSlideVariants = {
@@ -172,6 +229,33 @@ export function OnboardingExperience() {
   const [vibeSearch, setVibeSearch] = useState("");
   const [customVibeInput, setCustomVibeInput] = useState("");
 
+  // Step 5 RFID ID Setup state
+  const nfcSupported = useSyncExternalStore(
+    subscribeNoop,
+    readNfcSupported,
+    () => false
+  );
+  const [nfcStatus, setNfcStatus] = useState<"idle" | "scanning" | "linking">(
+    "idle"
+  );
+  const [nfcError, setNfcError] = useState<string | null>(null);
+  const [manualRfidInput, setManualRfidInput] = useState("");
+  const [showManualInput, setShowManualInput] = useState(false);
+  const nfcAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      nfcAbortRef.current?.abort();
+      nfcAbortRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!nfcError) return;
+    const timer = window.setTimeout(() => setNfcError(null), 4500);
+    return () => window.clearTimeout(timer);
+  }, [nfcError]);
+
   // Derived form values (zero hydration mismatch, zero synchronous setState in useEffect)
   const activeVerifiedEmail = (verifiedEmail ?? sessionEmail ?? "").trim().toLowerCase();
   const matchingStoredProfile = useMemo(() => {
@@ -203,6 +287,11 @@ export function OnboardingExperience() {
     () => overrides.interests ?? matchingStoredProfile?.interests ?? [],
     [overrides.interests, matchingStoredProfile?.interests]
   );
+  const rawRfid = overrides.rfidTagId ?? matchingStoredProfile?.rfidTagId ?? "";
+  const linkedRfid =
+    rawRfid && rawRfid.trim().toLowerCase() !== PLACEHOLDER_RFID_TAG
+      ? rawRfid.trim()
+      : "";
 
   const resolvedCourseOption = useMemo(
     () => HAU_COURSES.find((c) => c.label === course) ?? HAU_COURSES[0],
@@ -324,16 +413,27 @@ export function OnboardingExperience() {
     playAsmrSfx("congrats", sfxEnabled);
   }
 
+  function cancelOnboardingNfcScan() {
+    nfcAbortRef.current?.abort();
+    nfcAbortRef.current = null;
+    setNfcStatus((prev) => (prev === "scanning" ? "idle" : prev));
+  }
+
   function goToStep(nextStep: StepNumber, viaPill = false) {
     if (nextStep > step && !validateStep(step)) {
       playAsmrSfx("tap", sfxEnabled);
       return;
     }
 
+    if (step === 5 && nextStep !== 5) {
+      cancelOnboardingNfcScan();
+    }
+
     setDirection(nextStep >= step ? 1 : -1);
     setStepError(null);
+    setNfcError(null);
 
-    if (nextStep === 5) {
+    if (nextStep === 6) {
       triggerCongratsCelebration();
     } else {
       playAsmrSfx(viaPill ? "tap" : "swipe", sfxEnabled);
@@ -343,11 +443,140 @@ export function OnboardingExperience() {
   }
 
   function handleNext() {
-    if (step >= 5) return;
-    if (step < 4) {
+    if (step >= 6) return;
+    if (step < 5) {
       playAsmrSfx("click", sfxEnabled);
     }
     goToStep((step + 1) as StepNumber);
+  }
+
+  function handleSkipRfid() {
+    cancelOnboardingNfcScan();
+    setNfcError(null);
+    playAsmrSfx("click", sfxEnabled);
+    goToStep(6);
+  }
+
+  async function linkRfidSerial(rawSerial: string): Promise<boolean> {
+    const cleaned = rawSerial.trim();
+    if (cleaned.length < 4) {
+      setNfcError("Enter or tap a valid HAU RFID serial number.");
+      return false;
+    }
+
+    setNfcError(null);
+    setNfcStatus("linking");
+
+    try {
+      const res = await fetch("/api/tap-id", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ serialNumber: cleaned }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        profile?: UserProfile;
+        error?: string;
+      };
+      if (!res.ok || !data.ok || !data.profile) {
+        setNfcError(data.error ?? "Unable to link that HAU RFID card.");
+        setNfcStatus("idle");
+        return false;
+      }
+
+      const confirmedTag = data.profile.rfidTagId ?? cleaned;
+      setOverrides((prev) => ({ ...prev, rfidTagId: confirmedTag }));
+      if (matchingStoredProfile) {
+        saveStoredProfile(data.profile);
+      }
+      setManualRfidInput("");
+      setShowManualInput(false);
+      setNfcStatus("idle");
+      playAsmrSfx("congrats", sfxEnabled);
+      return true;
+    } catch {
+      setNfcError("Network error while linking your HAU RFID card.");
+      setNfcStatus("idle");
+      return false;
+    }
+  }
+
+  async function startOnboardingNfcScan() {
+    const win = window as WindowWithNdef;
+    if (!nfcSupported || !win.NDEFReader) {
+      setShowManualInput(true);
+      setNfcError(
+        "Web NFC is not supported on this browser. You can enter your RFID serial or tap with an NFC-enabled Android phone later."
+      );
+      return;
+    }
+
+    cancelOnboardingNfcScan();
+    const controller = new AbortController();
+    nfcAbortRef.current = controller;
+    setNfcError(null);
+    setNfcStatus("scanning");
+    playAsmrSfx("tap", sfxEnabled);
+
+    try {
+      const reader = new win.NDEFReader();
+
+      const cleanupListeners = () => {
+        reader.removeEventListener?.("reading", onReading);
+        reader.removeEventListener?.("readingerror", onReadingError);
+      };
+
+      const onReading = (event: WebNdefReadingEvent) => {
+        if (nfcAbortRef.current !== controller) return;
+        cleanupListeners();
+        nfcAbortRef.current = null;
+        controller.abort();
+
+        const serial =
+          event.serialNumber?.trim() ||
+          decodeNdefTextRecord(event.message?.records ?? []);
+        if (!serial) {
+          setNfcStatus("idle");
+          setNfcError(
+            "Could not read a serial number from that card. Try holding it steady against your phone."
+          );
+          return;
+        }
+        void linkRfidSerial(serial);
+      };
+
+      const onReadingError = () => {
+        if (nfcAbortRef.current !== controller) return;
+        cleanupListeners();
+        nfcAbortRef.current = null;
+        setNfcStatus("idle");
+        setNfcError(
+          "Could not read that NFC card. Hold your HAU ID steady and try again."
+        );
+      };
+
+      controller.signal.addEventListener("abort", cleanupListeners, {
+        once: true,
+      });
+
+      reader.addEventListener("reading", onReading);
+      reader.addEventListener("readingerror", onReadingError);
+
+      await reader.scan({ signal: controller.signal });
+    } catch (err) {
+      if (nfcAbortRef.current !== controller) return;
+      nfcAbortRef.current = null;
+      if (err instanceof DOMException && err.name === "AbortError") {
+        setNfcStatus("idle");
+        return;
+      }
+      setNfcStatus("idle");
+      setNfcError(
+        err instanceof DOMException && err.name === "NotAllowedError"
+          ? "NFC permission was denied. Allow NFC access or tap Set up later."
+          : "Unable to start NFC scan on this device. You can link it later in Tap ID."
+      );
+    }
   }
 
   function handleBack() {
@@ -520,7 +749,7 @@ export function OnboardingExperience() {
         matchingStoredProfile?.connectedMusicProviders ?? [],
       topTracks: matchingStoredProfile?.topTracks ?? [],
       verifiedHau: Boolean(verifiedEmail),
-      rfidTagId: matchingStoredProfile?.rfidTagId ?? "HAU-2026-0418",
+      rfidTagId: linkedRfid || undefined,
       createdAt: matchingStoredProfile?.createdAt ?? new Date().toISOString(),
     };
 
@@ -552,7 +781,7 @@ export function OnboardingExperience() {
   return (
     <div className="relative flex min-h-dvh flex-col bg-[#F7F6F3] editorial-grid-bg text-[#0F0F13]">
       <ConfettiCanvas
-        active={step === 5 && !prefersReducedMotion}
+        active={step === 6 && !prefersReducedMotion}
         burstKey={confettiBurstKey}
       />
 
@@ -616,11 +845,27 @@ export function OnboardingExperience() {
         <nav aria-label="Onboarding progress" className="mb-5 w-full sm:mb-8">
           <div className="flex items-center justify-between gap-4">
             <span className="text-xs font-semibold tracking-wide text-zinc-700 tabular-nums">
-              Step {step} of 5
+              Step {step} of 6
             </span>
-            <span className="text-xs font-semibold text-[#0F0F13]">
-              {STEP_LABELS.find((item) => item.step === step)?.title}
-            </span>
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.span
+                key={`header-step-title-${step}`}
+                initial={
+                  prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 4 }
+                }
+                animate={{ opacity: 1, y: 0 }}
+                exit={
+                  prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -4 }
+                }
+                transition={{
+                  duration: prefersReducedMotion ? 0.12 : 0.2,
+                  ease: [0.22, 1, 0.36, 1],
+                }}
+                className="text-xs font-semibold text-[#0F0F13]"
+              >
+                {STEP_LABELS.find((item) => item.step === step)?.title}
+              </motion.span>
+            </AnimatePresence>
           </div>
 
           <div
@@ -628,29 +873,35 @@ export function OnboardingExperience() {
             aria-label="Onboarding completion"
             aria-valuenow={step}
             aria-valuemin={1}
-            aria-valuemax={5}
+            aria-valuemax={6}
             className="mt-3 mb-5 h-1.5 w-full overflow-hidden rounded-full bg-zinc-200"
           >
             <motion.div
               className="h-full rounded-full bg-[#7B1113]"
               initial={false}
-              animate={{ width: `${(step / 5) * 100}%` }}
+              animate={{ width: `${(step / 6) * 100}%` }}
               transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
             />
           </div>
 
-          <ol className="grid grid-cols-5 gap-1 sm:gap-3">
+          <ol className="flex items-center justify-between gap-1 sm:gap-2">
             {STEP_LABELS.map((item) => {
               const active = step === item.step;
               const completed = step > item.step;
               const interactive = item.step <= step;
 
               return (
-                <li key={item.step} className="min-w-0">
+                <motion.li
+                  key={item.step}
+                  layout={!prefersReducedMotion}
+                  transition={{ type: "spring", stiffness: 420, damping: 32 }}
+                  className="shrink-0"
+                >
                   <button
                     type="button"
                     aria-current={active ? "step" : undefined}
                     aria-label={`Step ${item.step}: ${item.title}`}
+                    title={item.title}
                     disabled={!interactive}
                     onClick={() => {
                       if (interactive) {
@@ -658,15 +909,25 @@ export function OnboardingExperience() {
                       }
                     }}
                     className={cn(
-                      "flex min-h-[48px] w-full flex-col items-center justify-center gap-1 rounded-xl px-1 py-1.5 text-center transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] sm:min-h-[44px] sm:flex-row sm:justify-start sm:gap-2.5 sm:px-2 sm:text-left",
+                      "relative inline-flex min-h-[44px] min-w-[40px] items-center justify-center rounded-xl px-1 py-1.5 transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] sm:min-w-[44px]",
                       interactive
-                        ? "hover:bg-white/80"
+                        ? "cursor-pointer"
                         : "disabled:cursor-not-allowed"
                     )}
                   >
-                    <span
+                    <motion.span
+                      animate={
+                        prefersReducedMotion
+                          ? undefined
+                          : { scale: active ? 1.05 : 1 }
+                      }
+                      transition={{
+                        type: "spring",
+                        stiffness: 460,
+                        damping: 26,
+                      }}
                       className={cn(
-                        "flex h-7 w-7 shrink-0 items-center justify-center rounded-full border text-xs font-semibold transition",
+                        "relative z-10 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border text-xs font-semibold transition-colors",
                         active
                           ? "border-[#0F0F13] bg-[#0F0F13] text-white"
                           : completed
@@ -675,25 +936,48 @@ export function OnboardingExperience() {
                       )}
                     >
                       {completed ? (
-                        <Check className="h-3.5 w-3.5" strokeWidth={1.5} />
+                        <Check
+                          aria-hidden="true"
+                          className="h-3.5 w-3.5"
+                          strokeWidth={2}
+                        />
                       ) : (
                         item.step
                       )}
-                    </span>
-                    <span
-                      className={cn(
-                        "max-w-full truncate text-[11px] sm:text-xs",
-                        active
-                          ? "font-semibold text-[#0F0F13]"
-                          : completed
-                            ? "font-medium text-zinc-800"
-                            : "font-medium text-zinc-600"
+                    </motion.span>
+                    <AnimatePresence initial={false}>
+                      {active && (
+                        <motion.span
+                          key={`step-label-${item.step}`}
+                          initial={
+                            prefersReducedMotion
+                              ? { opacity: 0 }
+                              : { opacity: 0, width: 0, x: -6 }
+                          }
+                          animate={
+                            prefersReducedMotion
+                              ? { opacity: 1 }
+                              : { opacity: 1, width: "auto", x: 0 }
+                          }
+                          exit={
+                            prefersReducedMotion
+                              ? { opacity: 0 }
+                              : { opacity: 0, width: 0, x: -4 }
+                          }
+                          transition={{
+                            duration: prefersReducedMotion ? 0.14 : 0.28,
+                            ease: [0.22, 1, 0.36, 1],
+                          }}
+                          className="relative z-10 overflow-hidden whitespace-nowrap"
+                        >
+                          <span className="inline-block pr-1 pl-2 text-xs font-semibold text-[#0F0F13] sm:text-[13px]">
+                            {item.title}
+                          </span>
+                        </motion.span>
                       )}
-                    >
-                      {item.title}
-                    </span>
+                    </AnimatePresence>
                   </button>
-                </li>
+                </motion.li>
               );
             })}
           </ol>
@@ -1199,7 +1483,221 @@ export function OnboardingExperience() {
 
             {step === 5 && (
               <motion.section
-                key="step-5"
+                key="step-5-rfid"
+                custom={direction}
+                variants={stepSlideVariants}
+                initial="enter"
+                animate="center"
+                exit="exit"
+                transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+                className="space-y-6"
+              >
+                <div className="space-y-2">
+                  <h1 className="text-2xl font-semibold tracking-tight text-[#0F0F13] sm:text-[26px]">
+                    Link your HAU RFID Card.
+                  </h1>
+                  <p className="text-sm leading-relaxed text-zinc-600">
+                    Tap your student ID now so Tap ID recognizes your profile right away, or set it up later anytime.
+                  </p>
+                </div>
+
+                {linkedRfid ? (
+                  <div className="rounded-2xl border border-emerald-300 bg-emerald-50/70 p-5 sm:p-6">
+                    <div className="flex items-start gap-3.5">
+                      <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-emerald-700 text-white">
+                        <ShieldCheck aria-hidden="true" className="h-5 w-5" strokeWidth={1.75} />
+                      </span>
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <h2 className="text-base font-semibold text-emerald-950">
+                          HAU RFID Card Linked
+                        </h2>
+                        <p className="text-sm font-semibold break-all text-emerald-900 tabular-nums">
+                          {linkedRfid}
+                        </p>
+                        <p className="text-xs text-emerald-800">
+                          Ready for Tap ID. Anyone who taps your student ID can view your profile right away.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="mt-4 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          playAsmrSfx("click", sfxEnabled);
+                          setOverrides((prev) => ({ ...prev, rfidTagId: "" }));
+                          setNfcError(null);
+                        }}
+                        className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-full border border-emerald-700/40 bg-white px-4 text-xs font-semibold text-emerald-950 transition hover:bg-emerald-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                      >
+                        <CreditCard aria-hidden="true" className="h-4 w-4" strokeWidth={1.5} />
+                        <span>Scan a different ID</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-4 rounded-2xl border border-zinc-200/90 bg-[#FAF9F6] p-5 sm:p-7">
+                    {nfcSupported ? (
+                      nfcStatus === "scanning" ? (
+                        <div className="flex flex-col items-center py-4 text-center">
+                          <div className="relative flex h-20 w-20 items-center justify-center">
+                            <span
+                              aria-hidden="true"
+                              className="absolute inset-0 animate-ping rounded-full bg-[#7B1113]/20"
+                            />
+                            <span className="relative flex h-16 w-16 items-center justify-center rounded-full bg-[#7B1113] text-white shadow-md">
+                              <Wifi aria-hidden="true" className="h-7 w-7" strokeWidth={1.75} />
+                            </span>
+                          </div>
+                          <p className="mt-4 text-sm font-semibold text-[#0F0F13]">
+                            Hold your HAU ID steady against the back of your phone
+                          </p>
+                          <p className="mt-1 text-xs text-zinc-600">
+                            Keep it centered near your phone&apos;s NFC antenna until it vibrates.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={cancelOnboardingNfcScan}
+                            className="mt-5 inline-flex min-h-[44px] cursor-pointer items-center justify-center rounded-full border border-zinc-400 bg-white px-5 text-xs font-semibold text-zinc-900 transition hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                          >
+                            Cancel scan
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="flex flex-col items-center py-2 text-center">
+                          <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[#7B1113]/10 text-[#7B1113]">
+                            <CreditCard aria-hidden="true" className="h-7 w-7" strokeWidth={1.5} />
+                          </span>
+                          <p className="mt-3 text-sm font-semibold text-[#0F0F13]">
+                            Ready to register your student ID
+                          </p>
+                          <p className="mt-1 max-w-sm text-xs leading-relaxed text-zinc-600">
+                            Tap the button below and place your Holy Angel University RFID card against the back of your phone.
+                          </p>
+                          <button
+                            type="button"
+                            disabled={nfcStatus === "linking"}
+                            onClick={() => void startOnboardingNfcScan()}
+                            className="mt-5 inline-flex min-h-[48px] w-full max-w-xs cursor-pointer items-center justify-center gap-2 rounded-full bg-[#7B1113] px-6 text-sm font-semibold text-white shadow-xs transition hover:bg-[#5E0D0F] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] disabled:opacity-60"
+                          >
+                            {nfcStatus === "linking" ? (
+                              <>
+                                <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" strokeWidth={1.75} />
+                                <span>Linking ID...</span>
+                              </>
+                            ) : (
+                              <>
+                                <Wifi aria-hidden="true" className="h-4 w-4" strokeWidth={1.75} />
+                                <span>Tap HAU RFID Card</span>
+                              </>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowManualInput((prev) => !prev)}
+                            className="mt-3 min-h-[40px] cursor-pointer text-xs font-medium text-zinc-700 underline underline-offset-4 hover:text-[#0F0F13] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                          >
+                            {showManualInput
+                              ? "Hide manual serial entry"
+                              : "Enter RFID serial manually"}
+                          </button>
+                        </div>
+                      )
+                    ) : (
+                      <div className="space-y-3">
+                        <div className="flex items-start gap-3">
+                          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-zinc-200/80 text-zinc-800">
+                            <CreditCard aria-hidden="true" className="h-5 w-5" strokeWidth={1.5} />
+                          </span>
+                          <div className="space-y-1">
+                            <p className="text-sm font-semibold text-[#0F0F13]">
+                              Phone tap works on NFC-enabled Android Chrome
+                            </p>
+                            <p className="text-xs leading-relaxed text-zinc-600">
+                              Have a USB RFID reader or know your card serial? Enter or tap it below. Otherwise click Set up later and link it from Tap ID on your phone anytime.
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {(!nfcSupported || showManualInput) &&
+                      nfcStatus !== "scanning" && (
+                        <form
+                          onSubmit={(event) => {
+                            event.preventDefault();
+                            void linkRfidSerial(manualRfidInput);
+                          }}
+                          className="flex flex-col gap-2.5 pt-2 sm:flex-row"
+                        >
+                          <label htmlFor="onb-rfid-serial" className="sr-only">
+                            HAU RFID card serial number
+                          </label>
+                          <input
+                            id="onb-rfid-serial"
+                            type="text"
+                            maxLength={64}
+                            value={manualRfidInput}
+                            onChange={(e) => {
+                              playAsmrSfx("type", sfxEnabled);
+                              setNfcError(null);
+                              setManualRfidInput(e.target.value);
+                            }}
+                            placeholder="Tap USB RFID reader or enter ID serial"
+                            className="min-h-[48px] min-w-0 flex-1 rounded-2xl border border-zinc-300 bg-white px-4 py-3 text-base text-[#0F0F13] outline-none transition placeholder:text-zinc-500 focus:border-zinc-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] sm:text-sm"
+                          />
+                          <button
+                            type="submit"
+                            disabled={
+                              nfcStatus === "linking" ||
+                              !manualRfidInput.trim()
+                            }
+                            className="inline-flex min-h-[48px] shrink-0 cursor-pointer items-center justify-center gap-2 rounded-2xl bg-[#0F0F13] px-5 py-3 text-xs font-semibold text-white transition hover:bg-zinc-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] disabled:opacity-50"
+                          >
+                            {nfcStatus === "linking" ? (
+                              <>
+                                <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" strokeWidth={1.75} />
+                                <span>Linking...</span>
+                              </>
+                            ) : (
+                              <span>Link ID</span>
+                            )}
+                          </button>
+                        </form>
+                      )}
+
+                    <AnimatePresence initial={false}>
+                      {nfcError && (
+                        <motion.p
+                          key={nfcError}
+                          role="alert"
+                          initial={
+                            prefersReducedMotion
+                              ? { opacity: 0 }
+                              : { opacity: 0, y: 6 }
+                          }
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={
+                            prefersReducedMotion
+                              ? { opacity: 0 }
+                              : { opacity: 0, y: -4 }
+                          }
+                          transition={{
+                            duration: prefersReducedMotion ? 0.15 : 0.25,
+                          }}
+                          className="rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-900"
+                        >
+                          {nfcError}
+                        </motion.p>
+                      )}
+                    </AnimatePresence>
+                  </div>
+                )}
+              </motion.section>
+            )}
+
+            {step === 6 && (
+              <motion.section
+                key="step-6"
                 custom={direction}
                 variants={stepSlideVariants}
                 initial="enter"
@@ -1366,8 +1864,10 @@ export function OnboardingExperience() {
                             {generatedEmail}
                           </span>
                         </span>
-                        <span className="shrink-0 font-mono text-zinc-200">
-                          {collegeMeta.code} ANGELITE
+                        <span className="shrink-0 font-mono text-zinc-200 tabular-nums">
+                          {linkedRfid
+                            ? `RFID ${linkedRfid}`
+                            : `${collegeMeta.code} ANGELITE`}
                         </span>
                       </div>
                     </div>
@@ -1416,7 +1916,7 @@ export function OnboardingExperience() {
           </AnimatePresence>
 
           {/* Step Footer Navigation */}
-          {step < 5 && (
+          {step < 6 && (
             <div className="mt-7 flex items-center justify-between gap-2.5 border-t border-zinc-200/80 pt-5 sm:mt-9 sm:gap-4 sm:pt-6">
               {step > 1 ? (
                 <button
@@ -1438,15 +1938,27 @@ export function OnboardingExperience() {
                 </Link>
               )}
 
-              <motion.button
-                type="button"
-                whileTap={{ scale: 0.97 }}
-                onClick={handleNext}
-                className="inline-flex min-h-[44px] shrink-0 items-center gap-2 whitespace-nowrap rounded-full bg-[#0F0F13] px-4 py-3 text-xs font-semibold text-white shadow-xs transition hover:bg-zinc-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] sm:px-6 sm:text-sm"
-              >
-                <span>{step === 4 ? "Preview Student Card" : "Continue"}</span>
-                <ArrowRight className="h-4 w-4" strokeWidth={1.5} />
-              </motion.button>
+              {step === 5 && !linkedRfid ? (
+                <motion.button
+                  type="button"
+                  whileTap={{ scale: 0.97 }}
+                  onClick={handleSkipRfid}
+                  className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-full border border-zinc-400 bg-white px-4 py-3 text-xs font-semibold text-zinc-900 shadow-2xs transition hover:border-zinc-950 hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] sm:px-6 sm:text-sm"
+                >
+                  <span>Set up later</span>
+                  <ArrowRight className="h-4 w-4" strokeWidth={1.5} />
+                </motion.button>
+              ) : (
+                <motion.button
+                  type="button"
+                  whileTap={{ scale: 0.97 }}
+                  onClick={handleNext}
+                  className="inline-flex min-h-[44px] shrink-0 items-center gap-2 whitespace-nowrap rounded-full bg-[#0F0F13] px-4 py-3 text-xs font-semibold text-white shadow-xs transition hover:bg-zinc-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] sm:px-6 sm:text-sm"
+                >
+                  <span>{step === 5 ? "Preview Student Card" : "Continue"}</span>
+                  <ArrowRight className="h-4 w-4" strokeWidth={1.5} />
+                </motion.button>
+              )}
             </div>
           )}
         </div>

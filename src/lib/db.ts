@@ -12,13 +12,20 @@ import {
 } from "@/lib/utils";
 import type {
   CampusEvent,
+  CampusNoteItem,
+  CampusNoteTheme,
   ChatAttachment,
+  ChatAttachmentType,
   ChatMessage,
+  ChatMessageReaction,
+  ChatMessageReplyPreview,
   ChatThread,
   FeedPost,
   FreedomWallCategory,
   GroupedNotificationItem,
   HauCollege,
+  MessagingConnection,
+  MessagingInboxPayload,
   MusicProvider,
   MusicTwinProfile,
   NotificationActor,
@@ -34,10 +41,12 @@ import type {
   ProfileSearchResult,
   PublicProfilePayload,
   RawNotificationRecord,
+  SendMessageAttachmentInput,
   ShareRecipient,
   StoryItem,
   StudentOrg,
   TapIdStudent,
+  UploadableChatAttachmentType,
   UserMusicCard,
   UserProfile,
 } from "@/types";
@@ -785,6 +794,7 @@ const globalForSupabase = globalThis as unknown as {
   __haumeytReplyLikesFallback?: Map<string, Set<string>>;
   __haumeytFollowsFallback?: Map<string, Set<string>>;
   __haumeytDirectMessagesFallback?: FallbackDirectMessage[];
+  __haumeytCampusNotesFallback?: Map<string, CampusNoteRow>;
   __haumeytNotificationsFallback?: RawNotificationRecord[];
 };
 
@@ -794,8 +804,16 @@ interface FallbackDirectMessage {
   recipientEmail: string;
   body: string;
   sharedPostId: string | null;
+  replyToMessageId?: string | null;
+  attachmentUrl?: string | null;
+  attachmentType?: UploadableChatAttachmentType | null;
+  attachmentName?: string | null;
+  attachmentSize?: string | null;
+  attachmentDurationSec?: number | null;
   createdAt: string;
 }
+
+const fallbackDirectMessageReactions = new Map<string, Map<string, string>>();
 
 const fallbackProfiles =
   globalForSupabase.__haumeytProfilesFallback ?? new Map<string, UserProfile>();
@@ -862,7 +880,71 @@ interface DirectMessageRow {
   recipient_email: string;
   body: string;
   shared_post_id: string | null;
+  reply_to_message_id?: string | null;
+  attachment_url?: string | null;
+  attachment_type?: UploadableChatAttachmentType | null;
+  attachment_name?: string | null;
+  attachment_size?: string | null;
+  attachment_duration_sec?: number | null;
+  is_read?: boolean | null;
   created_at: string;
+}
+
+interface DirectMessageReactionRow {
+  message_id: string;
+  user_email: string;
+  emoji: string;
+  created_at: string;
+}
+
+interface CampusNoteRow {
+  author_email: string;
+  body: string;
+  theme?: string | null;
+  updated_at: string;
+  expires_at: string;
+}
+
+const VALID_NOTE_THEMES = new Set<CampusNoteTheme>([
+  "classic",
+  "maroon",
+  "obsidian",
+  "emerald",
+  "ocean",
+  "violet",
+  "sunset",
+  "gold",
+]);
+
+function normalizeCampusNoteTheme(raw?: unknown): CampusNoteTheme {
+  if (typeof raw === "string" && VALID_NOTE_THEMES.has(raw as CampusNoteTheme)) {
+    return raw as CampusNoteTheme;
+  }
+  return "classic";
+}
+
+const fallbackCampusNotes =
+  globalForSupabase.__haumeytCampusNotesFallback ??
+  new Map<string, CampusNoteRow>();
+if (!globalForSupabase.__haumeytCampusNotesFallback) {
+  globalForSupabase.__haumeytCampusNotesFallback = fallbackCampusNotes;
+}
+
+// Seeded demo accounts remain active on the feed/stories, but are strictly
+// excluded from the real Angelite messaging inbox, notes, and chat search.
+const SEEDED_BOT_EMAILS = new Set<string>([
+  "beamendoza@student.hau.edu.ph",
+  "kylasantos@student.hau.edu.ph",
+  "marcoreyes@student.hau.edu.ph",
+  "liamcruz@student.hau.edu.ph",
+  "trixiev@student.hau.edu.ph",
+  "danicacruz@student.hau.edu.ph",
+  "paolotan@student.hau.edu.ph",
+  "miggysantos@student.hau.edu.ph",
+]);
+
+function isSeededBotEmail(email: string): boolean {
+  return SEEDED_BOT_EMAILS.has(email.trim().toLowerCase());
 }
 
 const UUID_REGEX =
@@ -1153,14 +1235,19 @@ async function ensureProfileExistsFast(
   return ensureProfileExists(email, fallback);
 }
 
-export async function listFeedPosts(
-  viewerEmail?: string | null
-): Promise<FeedPost[]> {
+export async function listFeedPostsPage(
+  viewerEmail?: string | null,
+  options?: { limit?: number; before?: string | null }
+): Promise<{ posts: FeedPost[]; nextCursor: string | null; hasMore: boolean }> {
   const normalizedViewer = viewerEmail?.trim().toLowerCase() ?? null;
+  const pageSize = Math.max(1, Math.min(50, options?.limit ?? 20));
+  const rawBefore = options?.before?.trim() ?? "";
+  const validBefore =
+    rawBefore && !Number.isNaN(Date.parse(rawBefore)) ? rawBefore : null;
   const supabase = getSupabaseAdmin();
 
   if (!supabase) {
-    return runtimePosts
+    const visible = runtimePosts
       .filter((post) => {
         const vis: PostVisibility = post.visibility ?? "public";
         if (vis === "public") return true;
@@ -1203,22 +1290,38 @@ export async function listFeedPosts(
           }),
         };
       });
+    return {
+      posts: visible.slice(0, pageSize),
+      nextCursor: null,
+      hasMore: false,
+    };
   }
 
-  const { data: rawPostRows, error: postsError } = await supabase
+  let query = supabase
     .from("posts")
     .select("*")
     .order("created_at", { ascending: false })
-    .limit(50)
-    .returns<PostRow[]>();
+    .limit(pageSize + 1);
+
+  if (validBefore) {
+    query = query.lt("created_at", validBefore);
+  }
+
+  const { data: fetchedRows, error: postsError } = await query.returns<PostRow[]>();
 
   if (postsError) {
     throw new Error(`Failed to fetch posts: ${postsError.message}`);
   }
 
-  if (!rawPostRows || rawPostRows.length === 0) {
-    return [];
+  if (!fetchedRows || fetchedRows.length === 0) {
+    return { posts: [], nextCursor: null, hasMore: false };
   }
+
+  const hasMore = fetchedRows.length > pageSize;
+  const rawPostRows = hasMore ? fetchedRows.slice(0, pageSize) : fetchedRows;
+  const nextCursor = hasMore
+    ? (rawPostRows[rawPostRows.length - 1]?.created_at ?? null)
+    : null;
 
   // Enforce server-side post visibility ('public' | 'friends' | 'only_me').
   const friendsAuthorEmails = normalizedViewer
@@ -1263,7 +1366,7 @@ export async function listFeedPosts(
   });
 
   if (postRows.length === 0) {
-    return [];
+    return { posts: [], nextCursor, hasMore };
   }
 
   const postIds = postRows.map((row) => row.id);
@@ -1417,7 +1520,7 @@ export async function listFeedPosts(
     repliesByPost.set(row.post_id, list);
   });
 
-  return postRows.map((row) => {
+  const mappedPosts: FeedPost[] = postRows.map((row) => {
     const author = profileMap.get(row.author_email);
     const college: HauCollege = author?.college ?? "SOC";
     const isAnon = Boolean(row.is_anonymous);
@@ -1465,6 +1568,15 @@ export async function listFeedPosts(
       createdAt: formatRelativeTime(row.created_at),
     };
   });
+
+  return { posts: mappedPosts, nextCursor, hasMore };
+}
+
+export async function listFeedPosts(
+  viewerEmail?: string | null
+): Promise<FeedPost[]> {
+  const page = await listFeedPostsPage(viewerEmail, { limit: 50 });
+  return page.posts;
 }
 
 export async function getFeedPostById(
@@ -3153,6 +3265,184 @@ const POST_MEDIA_EXT_MAP: Record<string, string> = {
   "video/quicktime": "mov",
 };
 
+const MESSAGE_MEDIA_EXT_MAP: Record<
+  string,
+  { ext: string; type: UploadableChatAttachmentType }
+> = {
+  "image/png": { ext: "png", type: "image" },
+  "image/jpeg": { ext: "jpg", type: "image" },
+  "image/jpg": { ext: "jpg", type: "image" },
+  "image/webp": { ext: "webp", type: "image" },
+  "image/gif": { ext: "gif", type: "image" },
+  "video/mp4": { ext: "mp4", type: "video" },
+  "video/x-m4v": { ext: "mp4", type: "video" },
+  "video/webm": { ext: "webm", type: "video" },
+  "video/quicktime": { ext: "mov", type: "video" },
+  "audio/webm": { ext: "webm", type: "audio" },
+  "audio/mp4": { ext: "m4a", type: "audio" },
+  "audio/x-m4a": { ext: "m4a", type: "audio" },
+  "audio/mpeg": { ext: "mp3", type: "audio" },
+  "audio/ogg": { ext: "ogg", type: "audio" },
+  "audio/wav": { ext: "wav", type: "audio" },
+  "audio/aac": { ext: "aac", type: "audio" },
+  "application/pdf": { ext: "pdf", type: "document" },
+  "application/msword": { ext: "doc", type: "document" },
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": {
+    ext: "docx",
+    type: "document",
+  },
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation": {
+    ext: "pptx",
+    type: "document",
+  },
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
+    ext: "xlsx",
+    type: "document",
+  },
+  "text/plain": { ext: "txt", type: "document" },
+};
+
+const VALID_UPLOADABLE_ATTACHMENT_TYPES = new Set<UploadableChatAttachmentType>([
+  "image",
+  "video",
+  "audio",
+  "document",
+]);
+
+function summarizeReplyTarget(
+  body: string,
+  attachmentType?: ChatAttachmentType | null,
+  attachmentName?: string | null,
+  hasSharedPost = false
+): string {
+  const trimmed = body.trim();
+  if (trimmed) return trimmed.slice(0, 120);
+  if (attachmentType === "image") return "Photo";
+  if (attachmentType === "video") return "Video";
+  if (attachmentType === "audio") return "Voice message";
+  if (attachmentType === "document") {
+    return attachmentName ? `File: ${attachmentName}` : "Document";
+  }
+  if (hasSharedPost || attachmentType === "shared-post") return "Shared post";
+  return "Message";
+}
+
+function formatLatestMessagePreview(msg?: ChatMessage): string {
+  if (!msg) return "Message";
+  if (msg.text) return msg.text;
+  const att = msg.attachment;
+  if (!att) return "Message";
+  if (att.type === "image") return "Sent a photo";
+  if (att.type === "video") return "Sent a video";
+  if (att.type === "audio") return "Sent a voice message";
+  if (att.type === "document") return `Sent a file: ${att.name}`;
+  if (att.sharedPost) {
+    return `Shared a post from ${att.sharedPost.isAnonymous ? "Anonymous Angelite" : att.sharedPost.authorName}`;
+  }
+  return "Shared a HAUmeyt post";
+}
+
+function hydrateMessageRowAttachment(
+  row: DirectMessageRow,
+  sharedPostRow?: {
+    id: string;
+    author_email: string;
+    is_anonymous: boolean | null;
+    content: string;
+    campus_spot: string | null;
+  } | null,
+  sharedAuthor?: {
+    first_name: string;
+    last_name: string;
+    handle: string;
+    college: HauCollege;
+  } | null
+): ChatAttachment | undefined {
+  if (row.attachment_url && row.attachment_type) {
+    return {
+      id: `att-${row.id}`,
+      type: row.attachment_type,
+      name: row.attachment_name || "Attachment",
+      sizeLabel: row.attachment_size || undefined,
+      previewUrl: row.attachment_url,
+      durationSec:
+        typeof row.attachment_duration_sec === "number"
+          ? row.attachment_duration_sec
+          : undefined,
+    };
+  }
+  if (!sharedPostRow) return undefined;
+  const sharedIsAnon = Boolean(sharedPostRow.is_anonymous);
+  const sharedCollege: HauCollege = sharedAuthor?.college ?? "SOC";
+  return {
+    id: `att-shared-${row.id}`,
+    type: "shared-post",
+    name: "Shared HAUmeyt Post",
+    sharedPost: {
+      postId: sharedPostRow.id,
+      authorName: sharedIsAnon
+        ? "Anonymous Angelite"
+        : sharedAuthor
+          ? `${sharedAuthor.first_name} ${sharedAuthor.last_name}`
+          : "Verified Angelite",
+      authorHandle: sharedIsAnon
+        ? `@anon-${sharedCollege.toLowerCase()}`
+        : sharedAuthor?.handle ??
+          formatEmailToHandle(sharedPostRow.author_email),
+      authorCollege: sharedCollege,
+      isAnonymous: sharedIsAnon,
+      content: sharedPostRow.content,
+      campusSpot: sharedPostRow.campus_spot ?? undefined,
+    },
+  };
+}
+
+export async function createMessageMediaSignedUpload(
+  userEmail: string,
+  contentType: string
+): Promise<{
+  signedUrl: string;
+  publicUrl: string;
+  attachmentType: UploadableChatAttachmentType;
+} | null> {
+  const supabase = getSupabaseAdmin();
+  if (!supabase) return null;
+
+  const baseMime = contentType.split(";")[0]?.trim().toLowerCase() ?? "";
+  const mapping = MESSAGE_MEDIA_EXT_MAP[baseMime];
+  if (!mapping) {
+    throw new Error("Unsupported message media format.");
+  }
+
+  const safeKey = userEmail
+    .trim()
+    .toLowerCase()
+    .split("@")[0]
+    .replace(/[^a-z0-9_-]/g, "_");
+  const uniqueSuffix = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const objectPath = `${safeKey || "angelite"}/msg-${uniqueSuffix}.${mapping.ext}`;
+
+  const { data: signedData, error: signedError } = await supabase.storage
+    .from("message-media")
+    .createSignedUploadUrl(objectPath);
+
+  if (signedError || !signedData?.signedUrl) {
+    throw new Error(
+      `Failed to prepare message media upload: ${signedError?.message ?? "No upload URL returned"}`
+    );
+  }
+
+  const { data: publicData } = supabase.storage
+    .from("message-media")
+    .getPublicUrl(objectPath);
+
+  return {
+    signedUrl: signedData.signedUrl,
+    publicUrl: publicData.publicUrl,
+    attachmentType: mapping.type,
+  };
+}
+
 export async function createPostMediaSignedUpload(
   userEmail: string,
   contentType: string
@@ -3777,22 +4067,35 @@ export async function listShareRecipientsAndThreads(
       ? postById.get(row.shared_post_id)
       : undefined;
 
-    const attachment: ChatAttachment | undefined = sharedPost
-      ? {
-          id: `att-shared-${row.id}`,
-          type: "shared-post",
-          name: "Shared HAUmeyt Post",
-          sharedPost: {
-            postId: sharedPost.id,
-            authorName: sharedPost.authorName,
-            authorHandle: sharedPost.authorHandle,
-            authorCollege: sharedPost.authorCollege,
-            isAnonymous: sharedPost.isAnonymous,
-            content: sharedPost.content,
-            campusSpot: sharedPost.campusSpot,
-          },
-        }
-      : undefined;
+    const attachment: ChatAttachment | undefined =
+      row.attachment_url && row.attachment_type
+        ? {
+            id: `att-${row.id}`,
+            type: row.attachment_type,
+            name: row.attachment_name || "Attachment",
+            sizeLabel: row.attachment_size || undefined,
+            previewUrl: row.attachment_url,
+            durationSec:
+              typeof row.attachment_duration_sec === "number"
+                ? row.attachment_duration_sec
+                : undefined,
+          }
+        : sharedPost
+          ? {
+              id: `att-shared-${row.id}`,
+              type: "shared-post",
+              name: "Shared HAUmeyt Post",
+              sharedPost: {
+                postId: sharedPost.id,
+                authorName: sharedPost.authorName,
+                authorHandle: sharedPost.authorHandle,
+                authorCollege: sharedPost.authorCollege,
+                isAnonymous: sharedPost.isAnonymous,
+                content: sharedPost.content,
+                campusSpot: sharedPost.campusSpot,
+              },
+            }
+          : undefined;
 
     const chatMessage: ChatMessage = {
       id: row.id,
@@ -3826,11 +4129,7 @@ export async function listShareRecipientsAndThreads(
         participantCollege: other?.college ?? "SOC",
         participantAvatar: other?.avatar_url ?? "/images/accountant.svg",
         online: true,
-        lastMessagePreview:
-          latest?.text ||
-          (latest?.attachment?.sharedPost
-            ? `Shared a post from ${latest.attachment.sharedPost.isAnonymous ? "Anonymous Angelite" : latest.attachment.sharedPost.authorName}`
-            : "Shared a HAUmeyt post"),
+        lastMessagePreview: formatLatestMessagePreview(latest),
         lastActive: formatRelativeTime(bucket.lastIso),
         unreadCount: 0,
         messages: bucket.messages,
@@ -3838,6 +4137,1086 @@ export async function listShareRecipientsAndThreads(
     });
 
   return { recipients, threads };
+}
+
+export async function getMessagingInbox(
+  viewerEmail: string,
+  targetHandle?: string | null
+): Promise<MessagingInboxPayload & { targetConnection: MessagingConnection | null }> {
+  const normalized = viewerEmail.trim().toLowerCase();
+  const normalizedTargetSlug = targetHandle
+    ? normalizeHandleSlug(targetHandle)
+    : "";
+  const supabase = getSupabaseAdmin();
+
+  if (!supabase) {
+    const followingSet = new Set<string>();
+    const followerSet = new Set<string>();
+    fallbackFollows.forEach((targets, follower) => {
+      const f = follower.trim().toLowerCase();
+      if (f === normalized) {
+        targets.forEach((t) => {
+          const tt = t.trim().toLowerCase();
+          if (tt !== normalized && !isSeededBotEmail(tt)) followingSet.add(tt);
+        });
+      } else if (targets.has(normalized) && !isSeededBotEmail(f)) {
+        followerSet.add(f);
+      }
+    });
+
+    const connectedSet = new Set<string>([...followingSet, ...followerSet]);
+    const connections: MessagingConnection[] = [];
+    const profileByEmail = new Map<string, UserProfile>();
+
+    fallbackProfiles.forEach((p, e) => {
+      profileByEmail.set(e.trim().toLowerCase(), p);
+    });
+
+    connectedSet.forEach((email) => {
+      const p = profileByEmail.get(email);
+      if (!p) return;
+      connections.push({
+        email,
+        firstName: p.firstName,
+        lastName: p.lastName,
+        handle: p.handle,
+        college: p.college,
+        course: p.course,
+        avatarUrl: p.avatarUrl,
+        isFollowing: followingSet.has(email),
+        followsYou: followerSet.has(email),
+      });
+    });
+
+    connections.sort((a, b) =>
+      `${a.firstName} ${a.lastName}`.localeCompare(`${b.firstName} ${b.lastName}`)
+    );
+
+    const fallbackMsgById = new Map<string, FallbackDirectMessage>();
+    fallbackDirectMessages.forEach((m) => fallbackMsgById.set(m.id, m));
+
+    const grouped = new Map<string, { messages: ChatMessage[]; lastIso: string }>();
+    fallbackDirectMessages.forEach((msg) => {
+      const s = msg.senderEmail.trim().toLowerCase();
+      const r = msg.recipientEmail.trim().toLowerCase();
+      if (s !== normalized && r !== normalized) return;
+      const otherEmail = s === normalized ? r : s;
+      if (isSeededBotEmail(otherEmail)) return;
+      const bucket = grouped.get(otherEmail) ?? {
+        messages: [],
+        lastIso: msg.createdAt,
+      };
+      const replyTarget = msg.replyToMessageId
+        ? fallbackMsgById.get(msg.replyToMessageId)
+        : undefined;
+      const replyTargetSenderEmail = replyTarget?.senderEmail
+        .trim()
+        .toLowerCase();
+      const replySenderProfile = replyTargetSenderEmail
+        ? profileByEmail.get(replyTargetSenderEmail)
+        : undefined;
+      const replyTo: ChatMessageReplyPreview | undefined = replyTarget
+        ? {
+            messageId: replyTarget.id,
+            senderName:
+              replyTargetSenderEmail === normalized
+                ? "You"
+                : replySenderProfile
+                  ? `${replySenderProfile.firstName} ${replySenderProfile.lastName}`.trim()
+                  : replyTargetSenderEmail?.split("@")[0] || "Angelite",
+            isMe: replyTargetSenderEmail === normalized,
+            text: summarizeReplyTarget(
+              replyTarget.body,
+              replyTarget.attachmentType,
+              replyTarget.attachmentName,
+              Boolean(replyTarget.sharedPostId)
+            ),
+            attachmentType: replyTarget.attachmentType ?? undefined,
+          }
+        : undefined;
+      const reactionMap = fallbackDirectMessageReactions.get(msg.id);
+      const reactions: ChatMessageReaction[] | undefined =
+        reactionMap && reactionMap.size > 0
+          ? Array.from(reactionMap.entries()).map(([uEmail, emoji]) => {
+              const p = profileByEmail.get(uEmail);
+              return {
+                emoji,
+                userEmail: uEmail,
+                userName:
+                  uEmail === normalized
+                    ? "You"
+                    : p
+                      ? `${p.firstName} ${p.lastName}`.trim()
+                      : uEmail.split("@")[0] || "Angelite",
+                isMe: uEmail === normalized,
+              };
+            })
+          : undefined;
+      bucket.messages.push({
+        id: msg.id,
+        senderId: s === normalized ? "me" : otherEmail,
+        text: msg.body,
+        sentAt: formatRelativeTime(msg.createdAt),
+        attachment:
+          msg.attachmentUrl && msg.attachmentType
+            ? {
+                id: `att-${msg.id}`,
+                type: msg.attachmentType,
+                name: msg.attachmentName || "Attachment",
+                sizeLabel: msg.attachmentSize || undefined,
+                previewUrl: msg.attachmentUrl,
+                durationSec:
+                  typeof msg.attachmentDurationSec === "number"
+                    ? msg.attachmentDurationSec
+                    : undefined,
+              }
+            : undefined,
+        replyTo,
+        reactions,
+      });
+      bucket.lastIso = msg.createdAt;
+      grouped.set(otherEmail, bucket);
+    });
+
+    const threads: ChatThread[] = Array.from(grouped.entries())
+      .sort((a, b) => b[1].lastIso.localeCompare(a[1].lastIso))
+      .map(([otherEmail, bucket]) => {
+        const other = profileByEmail.get(otherEmail);
+        const latest = bucket.messages[bucket.messages.length - 1];
+        return {
+          id: `dm-${otherEmail}`,
+          participantEmail: otherEmail,
+          participantName: other
+            ? `${other.firstName} ${other.lastName}`
+            : otherEmail.split("@")[0] || "Angelite",
+          participantHandle: other?.handle ?? formatEmailToHandle(otherEmail),
+          participantCollege: other?.college ?? "SOC",
+          participantAvatar: other?.avatarUrl ?? "/images/accountant.svg",
+          online: false,
+          lastMessagePreview: formatLatestMessagePreview(latest),
+          lastActive: formatRelativeTime(bucket.lastIso),
+          unreadCount: 0,
+          messages: bucket.messages,
+        };
+      });
+
+    const nowMs = Date.now();
+    const myNoteRow = fallbackCampusNotes.get(normalized);
+    const hasMyNote = Boolean(
+      myNoteRow && new Date(myNoteRow.expires_at).getTime() > nowMs
+    );
+    const myNote = hasMyNote && myNoteRow ? myNoteRow.body : "";
+    const myNoteTheme: CampusNoteTheme =
+      hasMyNote && myNoteRow
+        ? normalizeCampusNoteTheme(myNoteRow.theme)
+        : "classic";
+
+    const notes: CampusNoteItem[] = [];
+    connectedSet.forEach((email) => {
+      const noteRow = fallbackCampusNotes.get(email);
+      if (!noteRow || new Date(noteRow.expires_at).getTime() <= nowMs) return;
+      const p = profileByEmail.get(email);
+      if (!p) return;
+      notes.push({
+        authorEmail: email,
+        authorName: `${p.firstName} ${p.lastName}`,
+        firstName: p.firstName,
+        handle: p.handle,
+        college: p.college,
+        avatarUrl: p.avatarUrl,
+        body: noteRow.body,
+        theme: normalizeCampusNoteTheme(noteRow.theme),
+        updatedAt: noteRow.updated_at,
+        expiresAt: noteRow.expires_at,
+        isMine: false,
+      });
+    });
+    notes.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+
+    let targetConnection: MessagingConnection | null = null;
+    if (normalizedTargetSlug) {
+      for (const p of profileByEmail.values()) {
+        const email = p.email.trim().toLowerCase();
+        if (email === normalized || isSeededBotEmail(email)) continue;
+        if (normalizeHandleSlug(p.handle) === normalizedTargetSlug) {
+          targetConnection = {
+            email,
+            firstName: p.firstName,
+            lastName: p.lastName,
+            handle: p.handle,
+            college: p.college,
+            course: p.course,
+            avatarUrl: p.avatarUrl,
+            isFollowing: followingSet.has(email),
+            followsYou: followerSet.has(email),
+          };
+          break;
+        }
+      }
+    }
+
+    return { threads, connections, notes, myNote, myNoteTheme, targetConnection };
+  }
+
+  const nowIso = new Date().toISOString();
+
+  const [followsRes, messagesRes] = await Promise.all([
+    supabase
+      .from("profile_follows")
+      .select("follower_email, following_email")
+      .or(`follower_email.eq.${normalized},following_email.eq.${normalized}`)
+      .returns<Array<{ follower_email: string; following_email: string }>>(),
+    supabase
+      .from("direct_messages")
+      .select("id, sender_email, recipient_email, body, shared_post_id, is_read, created_at")
+      .or(`sender_email.eq.${normalized},recipient_email.eq.${normalized}`)
+      .order("created_at", { ascending: true })
+      .limit(300)
+      .returns<DirectMessageRow[]>(),
+  ]);
+
+  if (followsRes.error) {
+    throw new Error(`Failed to load connections: ${followsRes.error.message}`);
+  }
+  if (messagesRes.error) {
+    throw new Error(`Failed to load messages: ${messagesRes.error.message}`);
+  }
+
+  const followingSet = new Set<string>();
+  const followerSet = new Set<string>();
+  for (const row of followsRes.data ?? []) {
+    const f = row.follower_email.trim().toLowerCase();
+    const t = row.following_email.trim().toLowerCase();
+    if (!f || !t || f === t) continue;
+    if (f === normalized && !isSeededBotEmail(t)) followingSet.add(t);
+    if (t === normalized && !isSeededBotEmail(f)) followerSet.add(f);
+  }
+
+  const connectedSet = new Set<string>([...followingSet, ...followerSet]);
+  const realMessages = (messagesRes.data ?? []).filter((row) => {
+    const s = row.sender_email.trim().toLowerCase();
+    const r = row.recipient_email.trim().toLowerCase();
+    const other = s === normalized ? r : s;
+    return Boolean(other) && other !== normalized && !isSeededBotEmail(other);
+  });
+
+  // Only fetch the specific shared posts referenced in this user's DMs.
+  const sharedPostIds = Array.from(
+    new Set(
+      realMessages
+        .map((row) => row.shared_post_id)
+        .filter((id): id is string => Boolean(id && UUID_REGEX.test(id)))
+    )
+  );
+
+  interface SharedPostMiniRow {
+    id: string;
+    author_email: string;
+    is_anonymous: boolean | null;
+    content: string;
+    campus_spot: string | null;
+  }
+
+  const realMessageIds = realMessages
+    .map((row) => row.id)
+    .filter((id) => Boolean(id && UUID_REGEX.test(id)));
+
+  const [sharedPostsRes, reactionsRes] = await Promise.all([
+    sharedPostIds.length > 0
+      ? supabase
+          .from("posts")
+          .select("id, author_email, is_anonymous, content, campus_spot")
+          .in("id", sharedPostIds)
+          .returns<SharedPostMiniRow[]>()
+      : Promise.resolve({ data: [] as SharedPostMiniRow[], error: null }),
+    realMessageIds.length > 0
+      ? supabase
+          .from("direct_message_reactions")
+          .select("message_id, user_email, emoji, created_at")
+          .in("message_id", realMessageIds)
+          .order("created_at", { ascending: true })
+          .returns<DirectMessageReactionRow[]>()
+      : Promise.resolve({
+          data: [] as DirectMessageReactionRow[],
+          error: null,
+        }),
+  ]);
+
+  const sharedPostRowById = new Map<string, SharedPostMiniRow>();
+  const rowById = new Map<string, DirectMessageRow>();
+  const profileEmailsSet = new Set<string>([normalized, ...connectedSet]);
+  realMessages.forEach((row) => {
+    rowById.set(row.id, row);
+    const s = row.sender_email.trim().toLowerCase();
+    const r = row.recipient_email.trim().toLowerCase();
+    profileEmailsSet.add(s === normalized ? r : s);
+  });
+  (sharedPostsRes.data ?? []).forEach((p) => {
+    sharedPostRowById.set(p.id, p);
+    if (p.author_email) {
+      profileEmailsSet.add(p.author_email.trim().toLowerCase());
+    }
+  });
+  (reactionsRes.data ?? []).forEach((rx) => {
+    if (rx.user_email) {
+      profileEmailsSet.add(rx.user_email.trim().toLowerCase());
+    }
+  });
+
+  interface LightProfileRow {
+    id: string;
+    email: string;
+    first_name: string;
+    last_name: string;
+    handle: string;
+    college: HauCollege;
+    course: string;
+    avatar_url: string;
+  }
+
+  const LIGHT_PROFILE_COLS =
+    "id, email, first_name, last_name, handle, college, course, avatar_url";
+  const profileEmails = Array.from(profileEmailsSet);
+  const noteEmails = Array.from(new Set<string>([normalized, ...connectedSet]));
+
+  const [profilesRes, notesRes, targetLookupRes] = await Promise.all([
+    profileEmails.length > 0
+      ? supabase
+          .from("profiles")
+          .select(LIGHT_PROFILE_COLS)
+          .in("email", profileEmails)
+          .returns<LightProfileRow[]>()
+      : Promise.resolve({ data: [] as LightProfileRow[], error: null }),
+    noteEmails.length > 0
+      ? supabase
+          .from("campus_notes")
+          .select("author_email, body, theme, updated_at, expires_at")
+          .in("author_email", noteEmails)
+          .gt("expires_at", nowIso)
+          .order("updated_at", { ascending: false })
+          .returns<CampusNoteRow[]>()
+      : Promise.resolve({ data: [] as CampusNoteRow[], error: null }),
+    normalizedTargetSlug && /^[a-z0-9._-]+$/.test(normalizedTargetSlug)
+      ? supabase
+          .from("profiles")
+          .select(LIGHT_PROFILE_COLS)
+          .ilike("handle", `@${normalizedTargetSlug}`)
+          .maybeSingle<LightProfileRow>()
+      : Promise.resolve({ data: null as LightProfileRow | null, error: null }),
+  ]);
+
+  if (profilesRes.error) {
+    throw new Error(`Failed to load Angelite profiles: ${profilesRes.error.message}`);
+  }
+  if (notesRes.error) {
+    throw new Error(`Failed to load Campus Notes: ${notesRes.error.message}`);
+  }
+
+  const profileByEmail = new Map<string, LightProfileRow>();
+  for (const row of profilesRes.data ?? []) {
+    profileByEmail.set(row.email.trim().toLowerCase(), row);
+  }
+
+  const connections: MessagingConnection[] = [];
+  connectedSet.forEach((email) => {
+    const row = profileByEmail.get(email);
+    if (!row || isSeededBotEmail(email)) return;
+    connections.push({
+      email,
+      firstName: row.first_name,
+      lastName: row.last_name,
+      handle: row.handle,
+      college: row.college,
+      course: row.course,
+      avatarUrl: row.avatar_url,
+      isFollowing: followingSet.has(email),
+      followsYou: followerSet.has(email),
+    });
+  });
+
+  connections.sort((a, b) =>
+    `${a.firstName} ${a.lastName}`.localeCompare(`${b.firstName} ${b.lastName}`)
+  );
+
+  const reactionsByMessageId = new Map<string, ChatMessageReaction[]>();
+  for (const rx of reactionsRes.data ?? []) {
+    const uEmail = rx.user_email.trim().toLowerCase();
+    const reactor = profileByEmail.get(uEmail);
+    const list = reactionsByMessageId.get(rx.message_id) ?? [];
+    list.push({
+      emoji: rx.emoji,
+      userEmail: uEmail,
+      userName:
+        uEmail === normalized
+          ? "You"
+          : reactor
+            ? `${reactor.first_name} ${reactor.last_name}`.trim()
+            : uEmail.split("@")[0] || "Angelite",
+      isMe: uEmail === normalized,
+    });
+    reactionsByMessageId.set(rx.message_id, list);
+  }
+
+  const grouped = new Map<
+    string,
+    { messages: ChatMessage[]; lastIso: string; unreadCount: number }
+  >();
+
+  for (const row of realMessages) {
+    const s = row.sender_email.trim().toLowerCase();
+    const r = row.recipient_email.trim().toLowerCase();
+    const otherEmail = s === normalized ? r : s;
+    const other = profileByEmail.get(otherEmail);
+    const sharedPostRow = row.shared_post_id
+      ? sharedPostRowById.get(row.shared_post_id)
+      : undefined;
+    const sharedAuthor = sharedPostRow
+      ? profileByEmail.get(sharedPostRow.author_email.trim().toLowerCase())
+      : undefined;
+
+    const attachment = hydrateMessageRowAttachment(
+      row,
+      sharedPostRow,
+      sharedAuthor
+    );
+
+    const replyTarget = row.reply_to_message_id
+      ? rowById.get(row.reply_to_message_id)
+      : undefined;
+    const replySenderEmail = replyTarget?.sender_email.trim().toLowerCase();
+    const replySender = replySenderEmail
+      ? profileByEmail.get(replySenderEmail)
+      : undefined;
+    const replyTo: ChatMessageReplyPreview | undefined = replyTarget
+      ? {
+          messageId: replyTarget.id,
+          senderName:
+            replySenderEmail === normalized
+              ? "You"
+              : replySender
+                ? `${replySender.first_name} ${replySender.last_name}`.trim()
+                : replySenderEmail?.split("@")[0] || "Angelite",
+          isMe: replySenderEmail === normalized,
+          text: summarizeReplyTarget(
+            replyTarget.body,
+            replyTarget.attachment_type,
+            replyTarget.attachment_name,
+            Boolean(replyTarget.shared_post_id)
+          ),
+          attachmentType:
+            replyTarget.attachment_type ??
+            (replyTarget.shared_post_id ? "shared-post" : undefined),
+        }
+      : undefined;
+    const reactions = reactionsByMessageId.get(row.id);
+
+    const chatMessage: ChatMessage = {
+      id: row.id,
+      senderId: s === normalized ? "me" : (other?.id ?? otherEmail),
+      text: row.body,
+      sentAt: formatRelativeTime(row.created_at),
+      attachment,
+      replyTo,
+      reactions: reactions && reactions.length > 0 ? reactions : undefined,
+    };
+
+    const bucket = grouped.get(otherEmail) ?? {
+      messages: [],
+      lastIso: row.created_at,
+      unreadCount: 0,
+    };
+    bucket.messages.push(chatMessage);
+    bucket.lastIso = row.created_at;
+    if (r === normalized && !row.is_read) {
+      bucket.unreadCount += 1;
+    }
+    grouped.set(otherEmail, bucket);
+  }
+
+  const threads: ChatThread[] = Array.from(grouped.entries())
+    .sort((a, b) => b[1].lastIso.localeCompare(a[1].lastIso))
+    .map(([otherEmail, bucket]) => {
+      const other = profileByEmail.get(otherEmail);
+      const latest = bucket.messages[bucket.messages.length - 1];
+      return {
+        id: `dm-${otherEmail}`,
+        participantEmail: otherEmail,
+        participantName: other
+          ? `${other.first_name} ${other.last_name}`
+          : otherEmail.split("@")[0] || "Angelite",
+        participantHandle: other?.handle ?? formatEmailToHandle(otherEmail),
+        participantCollege: other?.college ?? "SOC",
+        participantAvatar: other?.avatar_url ?? "/images/accountant.svg",
+        online: false,
+        lastMessagePreview: formatLatestMessagePreview(latest),
+        lastActive: formatRelativeTime(bucket.lastIso),
+        unreadCount: bucket.unreadCount,
+        messages: bucket.messages,
+      };
+    });
+
+  let myNote = "";
+  let myNoteTheme: CampusNoteTheme = "classic";
+  const notes: CampusNoteItem[] = [];
+  for (const noteRow of notesRes.data ?? []) {
+    const email = noteRow.author_email.trim().toLowerCase();
+    if (email === normalized) {
+      myNote = noteRow.body;
+      myNoteTheme = normalizeCampusNoteTheme(noteRow.theme);
+      continue;
+    }
+    if (isSeededBotEmail(email) || !connectedSet.has(email)) continue;
+    const author = profileByEmail.get(email);
+    if (!author) continue;
+    notes.push({
+      authorEmail: email,
+      authorName: `${author.first_name} ${author.last_name}`,
+      firstName: author.first_name,
+      handle: author.handle,
+      college: author.college,
+      avatarUrl: author.avatar_url,
+      body: noteRow.body,
+      theme: normalizeCampusNoteTheme(noteRow.theme),
+      updatedAt: noteRow.updated_at,
+      expiresAt: noteRow.expires_at,
+      isMine: false,
+    });
+  }
+
+  let targetConnection: MessagingConnection | null = null;
+  if (normalizedTargetSlug) {
+    let targetRow = targetLookupRes.data;
+    if (!targetRow && /^[a-z0-9._-]+$/.test(normalizedTargetSlug)) {
+      const retry = await supabase
+        .from("profiles")
+        .select("*")
+        .ilike("handle", normalizedTargetSlug)
+        .maybeSingle<ProfileRow>();
+      targetRow = retry.data;
+    }
+    if (targetRow) {
+      const email = targetRow.email.trim().toLowerCase();
+      if (email !== normalized && !isSeededBotEmail(email)) {
+        targetConnection = {
+          email,
+          firstName: targetRow.first_name,
+          lastName: targetRow.last_name,
+          handle: targetRow.handle,
+          college: targetRow.college,
+          course: targetRow.course,
+          avatarUrl: targetRow.avatar_url,
+          isFollowing: followingSet.has(email),
+          followsYou: followerSet.has(email),
+        };
+      }
+    }
+  }
+
+  return { threads, connections, notes, myNote, myNoteTheme, targetConnection };
+}
+
+export async function sendDirectMessage(input: {
+  senderEmail: string;
+  recipientEmail: string;
+  body: string;
+  attachment?: SendMessageAttachmentInput | null;
+  replyToMessageId?: string | null;
+}): Promise<{ message: ChatMessage; participantEmail: string }> {
+  const sender = input.senderEmail.trim().toLowerCase();
+  const recipient = input.recipientEmail.trim().toLowerCase();
+  const body = input.body.trim().slice(0, 1000);
+  const rawAtt = input.attachment ?? null;
+  const rawReplyId = input.replyToMessageId?.trim() || null;
+
+  if (!sender || !recipient) {
+    throw new Error("Sender and recipient are required.");
+  }
+  if (sender === recipient) {
+    throw new Error("You cannot message your own account.");
+  }
+  if (isSeededBotEmail(recipient)) {
+    throw new Error("Messaging is only available for real Angelite accounts.");
+  }
+
+  const supabase = getSupabaseAdmin();
+
+  let cleanAtt: {
+    url: string;
+    type: UploadableChatAttachmentType;
+    name: string;
+    sizeLabel?: string;
+    durationSec?: number;
+  } | null = null;
+
+  if (rawAtt && rawAtt.url) {
+    const trimmedUrl = rawAtt.url.trim();
+    if (!VALID_UPLOADABLE_ATTACHMENT_TYPES.has(rawAtt.type)) {
+      throw new Error("Unsupported attachment type.");
+    }
+    const isHttps = trimmedUrl.startsWith("https://");
+    const isAllowedDataUrl = !supabase && trimmedUrl.startsWith("data:");
+    if (!isHttps && !isAllowedDataUrl) {
+      throw new Error("Invalid attachment URL.");
+    }
+    const safeName = (rawAtt.name || "Attachment").trim().slice(0, 140);
+    const safeSize = rawAtt.sizeLabel
+      ? rawAtt.sizeLabel.trim().slice(0, 32)
+      : undefined;
+    const safeDuration =
+      typeof rawAtt.durationSec === "number" &&
+      Number.isFinite(rawAtt.durationSec)
+        ? Math.min(300, Math.max(0, Math.round(rawAtt.durationSec)))
+        : undefined;
+
+    cleanAtt = {
+      url: trimmedUrl,
+      type: rawAtt.type,
+      name: safeName || "Attachment",
+      sizeLabel: safeSize,
+      durationSec: safeDuration,
+    };
+  }
+
+  if (!body && !cleanAtt) {
+    throw new Error("Message or attachment is required.");
+  }
+
+  if (!supabase) {
+    const nowIso = new Date().toISOString();
+    const id = `dm-msg-${Date.now()}-${fallbackDirectMessages.length + 1}`;
+    const replyTarget = rawReplyId
+      ? fallbackDirectMessages.find(
+          (m) =>
+            m.id === rawReplyId &&
+            ((m.senderEmail.toLowerCase() === sender &&
+              m.recipientEmail.toLowerCase() === recipient) ||
+              (m.senderEmail.toLowerCase() === recipient &&
+                m.recipientEmail.toLowerCase() === sender))
+        )
+      : undefined;
+    fallbackDirectMessages.push({
+      id,
+      senderEmail: sender,
+      recipientEmail: recipient,
+      body,
+      sharedPostId: null,
+      replyToMessageId: replyTarget?.id ?? null,
+      attachmentUrl: cleanAtt?.url ?? null,
+      attachmentType: cleanAtt?.type ?? null,
+      attachmentName: cleanAtt?.name ?? null,
+      attachmentSize: cleanAtt?.sizeLabel ?? null,
+      attachmentDurationSec: cleanAtt?.durationSec ?? null,
+      createdAt: nowIso,
+    });
+    const replyProfile = replyTarget
+      ? fallbackProfiles.get(replyTarget.senderEmail.toLowerCase())
+      : undefined;
+    const replyTo: ChatMessageReplyPreview | undefined = replyTarget
+      ? {
+          messageId: replyTarget.id,
+          senderName:
+            replyTarget.senderEmail.toLowerCase() === sender
+              ? "You"
+              : replyProfile
+                ? `${replyProfile.firstName} ${replyProfile.lastName}`.trim()
+                : replyTarget.senderEmail.split("@")[0] || "Angelite",
+          isMe: replyTarget.senderEmail.toLowerCase() === sender,
+          text: summarizeReplyTarget(
+            replyTarget.body,
+            replyTarget.attachmentType,
+            replyTarget.attachmentName,
+            Boolean(replyTarget.sharedPostId)
+          ),
+          attachmentType: replyTarget.attachmentType ?? undefined,
+        }
+      : undefined;
+    return {
+      participantEmail: recipient,
+      message: {
+        id,
+        senderId: "me",
+        text: body,
+        sentAt: formatRelativeTime(nowIso),
+        attachment: cleanAtt
+          ? {
+              id: `att-${id}`,
+              type: cleanAtt.type,
+              name: cleanAtt.name,
+              sizeLabel: cleanAtt.sizeLabel,
+              previewUrl: cleanAtt.url,
+              durationSec: cleanAtt.durationSec,
+            }
+          : undefined,
+        replyTo,
+      },
+    };
+  }
+
+  await ensureProfileExists(sender);
+  const recipientProfile = await getProfileByEmail(recipient);
+  if (!recipientProfile) {
+    throw new Error("Recipient Angelite profile not found.");
+  }
+
+  let validatedReplyTarget: DirectMessageRow | null = null;
+  if (rawReplyId && UUID_REGEX.test(rawReplyId)) {
+    const { data: targetRow } = await supabase
+      .from("direct_messages")
+      .select(
+        "id, sender_email, recipient_email, body, shared_post_id, attachment_type, attachment_name"
+      )
+      .eq("id", rawReplyId)
+      .maybeSingle<DirectMessageRow>();
+
+    if (targetRow) {
+      const ts = targetRow.sender_email.trim().toLowerCase();
+      const tr = targetRow.recipient_email.trim().toLowerCase();
+      const belongsToPair =
+        (ts === sender && tr === recipient) ||
+        (ts === recipient && tr === sender);
+      if (belongsToPair) {
+        validatedReplyTarget = targetRow;
+      }
+    }
+  }
+
+  const { data, error } = await supabase
+    .from("direct_messages")
+    .insert({
+      sender_email: sender,
+      recipient_email: recipient,
+      body,
+      shared_post_id: null,
+      reply_to_message_id: validatedReplyTarget?.id ?? null,
+      attachment_url: cleanAtt?.url ?? null,
+      attachment_type: cleanAtt?.type ?? null,
+      attachment_name: cleanAtt?.name ?? null,
+      attachment_size: cleanAtt?.sizeLabel ?? null,
+      attachment_duration_sec: cleanAtt?.durationSec ?? null,
+      is_read: false,
+    })
+    .select("*")
+    .single<DirectMessageRow>();
+
+  if (error || !data) {
+    throw new Error(error?.message || "Failed to send message.");
+  }
+
+  const replyTo: ChatMessageReplyPreview | undefined = validatedReplyTarget
+    ? {
+        messageId: validatedReplyTarget.id,
+        senderName:
+          validatedReplyTarget.sender_email.trim().toLowerCase() === sender
+            ? "You"
+            : `${recipientProfile.firstName} ${recipientProfile.lastName}`.trim(),
+        isMe:
+          validatedReplyTarget.sender_email.trim().toLowerCase() === sender,
+        text: summarizeReplyTarget(
+          validatedReplyTarget.body,
+          validatedReplyTarget.attachment_type,
+          validatedReplyTarget.attachment_name,
+          Boolean(validatedReplyTarget.shared_post_id)
+        ),
+        attachmentType:
+          validatedReplyTarget.attachment_type ??
+          (validatedReplyTarget.shared_post_id ? "shared-post" : undefined),
+      }
+    : undefined;
+
+  const senderProfileForPush = await getProfileByEmail(sender).catch(() => null);
+  const pushSenderName = senderProfileForPush
+    ? `${senderProfileForPush.firstName} ${senderProfileForPush.lastName}`.trim()
+    : sender.split("@")[0] || "Angelite";
+  const pushSenderHandle =
+    senderProfileForPush?.handle ?? formatEmailToHandle(sender);
+  const pushBody =
+    body ||
+    (cleanAtt?.type === "image"
+      ? "Sent a photo"
+      : cleanAtt?.type === "video"
+        ? "Sent a video"
+        : cleanAtt?.type === "audio"
+          ? "Sent a voice message"
+          : cleanAtt?.type === "document"
+            ? `Sent a file: ${cleanAtt.name}`
+            : "Sent you a message");
+
+  void dispatchPushToUser(recipient, {
+    title: pushSenderName,
+    body: pushBody,
+    url: `/messages?to=${encodeURIComponent(pushSenderHandle)}`,
+    tag: `dm-${sender}`,
+  }).catch(() => undefined);
+
+  return {
+    participantEmail: recipient,
+    message: {
+      id: data.id,
+      senderId: "me",
+      text: data.body,
+      sentAt: formatRelativeTime(data.created_at),
+      attachment: hydrateMessageRowAttachment(data),
+      replyTo,
+    },
+  };
+}
+
+export async function toggleDirectMessageReaction(input: {
+  userEmail: string;
+  messageId: string;
+  emoji: string;
+}): Promise<{ messageId: string; reactions: ChatMessageReaction[] }> {
+  const userEmail = input.userEmail.trim().toLowerCase();
+  const messageId = input.messageId.trim();
+  const emoji = input.emoji.trim();
+
+  if (!userEmail || !messageId) {
+    throw new Error("User and message ID are required.");
+  }
+  if (!emoji || emoji.length > 16) {
+    throw new Error("Please choose a valid reaction emoji.");
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (!supabase) {
+    const target = fallbackDirectMessages.find((m) => m.id === messageId);
+    if (!target) {
+      throw new Error("Message not found.");
+    }
+    const ts = target.senderEmail.trim().toLowerCase();
+    const tr = target.recipientEmail.trim().toLowerCase();
+    if (ts !== userEmail && tr !== userEmail) {
+      throw new Error("You cannot react to this message.");
+    }
+    const rxMap =
+      fallbackDirectMessageReactions.get(messageId) ??
+      new Map<string, string>();
+    if (rxMap.get(userEmail) === emoji) {
+      rxMap.delete(userEmail);
+    } else {
+      rxMap.set(userEmail, emoji);
+    }
+    fallbackDirectMessageReactions.set(messageId, rxMap);
+
+    const reactions: ChatMessageReaction[] = Array.from(rxMap.entries()).map(
+      ([uEmail, e]) => {
+        const p = fallbackProfiles.get(uEmail);
+        return {
+          emoji: e,
+          userEmail: uEmail,
+          userName:
+            uEmail === userEmail
+              ? "You"
+              : p
+                ? `${p.firstName} ${p.lastName}`.trim()
+                : uEmail.split("@")[0] || "Angelite",
+          isMe: uEmail === userEmail,
+        };
+      }
+    );
+    return { messageId, reactions };
+  }
+
+  if (!UUID_REGEX.test(messageId)) {
+    throw new Error("Invalid message ID.");
+  }
+
+  const { data: messageRow, error: msgErr } = await supabase
+    .from("direct_messages")
+    .select("id, sender_email, recipient_email")
+    .eq("id", messageId)
+    .maybeSingle<{
+      id: string;
+      sender_email: string;
+      recipient_email: string;
+    }>();
+
+  if (msgErr || !messageRow) {
+    throw new Error("Message not found.");
+  }
+
+  const s = messageRow.sender_email.trim().toLowerCase();
+  const r = messageRow.recipient_email.trim().toLowerCase();
+  if (s !== userEmail && r !== userEmail) {
+    throw new Error("You cannot react to this message.");
+  }
+
+  const { data: existing } = await supabase
+    .from("direct_message_reactions")
+    .select("emoji")
+    .eq("message_id", messageId)
+    .eq("user_email", userEmail)
+    .maybeSingle<{ emoji: string }>();
+
+  let addedOrChanged = false;
+  if (existing && existing.emoji === emoji) {
+    const { error: delErr } = await supabase
+      .from("direct_message_reactions")
+      .delete()
+      .eq("message_id", messageId)
+      .eq("user_email", userEmail);
+    if (delErr) {
+      throw new Error(delErr.message || "Failed to remove reaction.");
+    }
+  } else {
+    const { error: upsertErr } = await supabase
+      .from("direct_message_reactions")
+      .upsert(
+        {
+          message_id: messageId,
+          user_email: userEmail,
+          emoji,
+        },
+        { onConflict: "message_id,user_email" }
+      );
+    if (upsertErr) {
+      throw new Error(upsertErr.message || "Failed to save reaction.");
+    }
+    addedOrChanged = true;
+  }
+
+  const { data: allRows, error: listErr } = await supabase
+    .from("direct_message_reactions")
+    .select("message_id, user_email, emoji, created_at")
+    .eq("message_id", messageId)
+    .order("created_at", { ascending: true })
+    .returns<DirectMessageReactionRow[]>();
+
+  if (listErr) {
+    throw new Error(listErr.message || "Failed to refresh reactions.");
+  }
+
+  const emails = Array.from(
+    new Set((allRows ?? []).map((row) => row.user_email.trim().toLowerCase()))
+  );
+  const { data: profileRows } =
+    emails.length > 0
+      ? await supabase
+          .from("profiles")
+          .select("email, first_name, last_name")
+          .in("email", emails)
+          .returns<{ email: string; first_name: string; last_name: string }[]>()
+      : { data: [] as { email: string; first_name: string; last_name: string }[] };
+
+  const nameByEmail = new Map<string, string>();
+  for (const p of profileRows ?? []) {
+    nameByEmail.set(
+      p.email.trim().toLowerCase(),
+      `${p.first_name} ${p.last_name}`.trim()
+    );
+  }
+
+  const reactions: ChatMessageReaction[] = (allRows ?? []).map((row) => {
+    const uEmail = row.user_email.trim().toLowerCase();
+    return {
+      emoji: row.emoji,
+      userEmail: uEmail,
+      userName:
+        uEmail === userEmail
+          ? "You"
+          : nameByEmail.get(uEmail) || uEmail.split("@")[0] || "Angelite",
+      isMe: uEmail === userEmail,
+    };
+  });
+
+  if (addedOrChanged) {
+    const otherEmail = s === userEmail ? r : s;
+    if (otherEmail && otherEmail !== userEmail) {
+      const reactorName =
+        nameByEmail.get(userEmail) || userEmail.split("@")[0] || "Someone";
+      const reactorHandle = formatEmailToHandle(userEmail);
+      void dispatchPushToUser(otherEmail, {
+        title: "HAUmeyt",
+        body: `${reactorName} reacted ${emoji} to your message`,
+        url: `/messages?to=${encodeURIComponent(reactorHandle)}`,
+        tag: `dm-react-${messageId}`,
+      }).catch(() => undefined);
+    }
+  }
+
+  return { messageId, reactions };
+}
+
+export async function markDirectMessagesRead(
+  viewerEmail: string,
+  senderEmail: string
+): Promise<void> {
+  const viewer = viewerEmail.trim().toLowerCase();
+  const sender = senderEmail.trim().toLowerCase();
+  if (!viewer || !sender || viewer === sender) return;
+
+  const supabase = getSupabaseAdmin();
+  if (!supabase) return;
+
+  await supabase
+    .from("direct_messages")
+    .update({ is_read: true })
+    .eq("recipient_email", viewer)
+    .eq("sender_email", sender)
+    .eq("is_read", false);
+}
+
+export async function upsertCampusNote(
+  authorEmail: string,
+  rawBody: string,
+  rawTheme?: CampusNoteTheme
+): Promise<{ body: string; theme: CampusNoteTheme }> {
+  const author = authorEmail.trim().toLowerCase();
+  const body = rawBody.trim().slice(0, 60);
+  const theme = normalizeCampusNoteTheme(rawTheme);
+  if (!author) {
+    throw new Error("Authentication required.");
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (!supabase) {
+    if (!body) {
+      fallbackCampusNotes.delete(author);
+      return { body: "", theme: "classic" };
+    }
+    const now = new Date();
+    const expires = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+    fallbackCampusNotes.set(author, {
+      author_email: author,
+      body,
+      theme,
+      updated_at: now.toISOString(),
+      expires_at: expires.toISOString(),
+    });
+    return { body, theme };
+  }
+
+  await ensureProfileExists(author);
+
+  if (!body) {
+    const { error } = await supabase
+      .from("campus_notes")
+      .delete()
+      .eq("author_email", author);
+    if (error) {
+      throw new Error(`Failed to clear Campus Note: ${error.message}`);
+    }
+    return { body: "", theme: "classic" };
+  }
+
+  const now = new Date();
+  const expires = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+  const { error } = await supabase.from("campus_notes").upsert(
+    {
+      author_email: author,
+      body,
+      theme,
+      updated_at: now.toISOString(),
+      expires_at: expires.toISOString(),
+    },
+    { onConflict: "author_email" }
+  );
+
+  if (error) {
+    throw new Error(`Failed to save Campus Note: ${error.message}`);
+  }
+
+  return { body, theme };
 }
 
 export async function sharePostToDirectMessage(
@@ -4085,6 +5464,8 @@ export async function listMusicTwinsForViewer(
         artworkUrl: candidateCard.topTrack.artworkUrl,
         previewUrl: candidateCard.topTrack.previewUrl,
         genre: candidateCard.topTrack.genre,
+        clipStartSec: candidateCard.topTrack.clipStartSec,
+        clipDurationSec: candidateCard.topTrack.clipDurationSec,
       },
       sharedTracks: candidateCard.favoriteTracks.map((track) => ({
         id: track.id,
@@ -4095,6 +5476,8 @@ export async function listMusicTwinsForViewer(
         artworkUrl: track.artworkUrl,
         previewUrl: track.previewUrl,
         genre: track.genre,
+        clipStartSec: track.clipStartSec,
+        clipDurationSec: track.clipDurationSec,
       })),
       rfidCode: candidate.rfidTagId ?? "HAU-2026-0000",
       connected: followingSet.has(candidate.email.toLowerCase()),
@@ -4563,6 +5946,155 @@ async function createNotification(input: {
     media_thumb_url: input.mediaThumbUrl ?? null,
     is_read: false,
   });
+
+  void (async () => {
+    const actorProfile = await supabase
+      .from("profiles")
+      .select("first_name, last_name, handle")
+      .eq("email", actor)
+      .maybeSingle<{ first_name: string; last_name: string; handle: string }>();
+    const actorName = actorProfile.data
+      ? `${actorProfile.data.first_name} ${actorProfile.data.last_name}`.trim()
+      : actor.split("@")[0] || "Someone";
+    const actorHandle =
+      actorProfile.data?.handle ?? formatEmailToHandle(actor);
+
+    let body = `${actorName} interacted with you`;
+    let url = "/";
+    if (input.type === "post_like") {
+      body = `${actorName} liked your post`;
+      url = entityId ? `/post/${encodeURIComponent(entityId)}` : "/";
+    } else if (input.type === "post_reply") {
+      body = cleanSnippet
+        ? `${actorName} replied: "${cleanSnippet}"`
+        : `${actorName} replied to your post`;
+      url = entityId ? `/post/${encodeURIComponent(entityId)}` : "/";
+    } else if (input.type === "reply_like") {
+      body = `${actorName} liked your reply`;
+      url = entityId ? `/post/${encodeURIComponent(entityId)}` : "/";
+    } else if (input.type === "post_repost") {
+      body = `${actorName} reposted your post`;
+      url = entityId ? `/post/${encodeURIComponent(entityId)}` : "/";
+    } else if (input.type === "story_react") {
+      body = `${actorName} reacted to your story`;
+      url = "/";
+    } else if (input.type === "follow") {
+      body = `${actorName} started following you`;
+      url = `/profile/${encodeURIComponent(actorHandle.replace(/^@+/, ""))}`;
+    } else if (input.type === "tap_id") {
+      body = `${actorName} tapped your HAU ID`;
+      url = `/profile/${encodeURIComponent(actorHandle.replace(/^@+/, ""))}`;
+    }
+
+    await dispatchPushToUser(recipient, {
+      title: "HAUmeyt",
+      body,
+      url,
+      tag: `notif-${input.type}-${entityId ?? actor}`,
+    });
+  })().catch(() => undefined);
+}
+
+interface PushSubscriptionRow {
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+}
+
+export async function savePushSubscription(input: {
+  userEmail: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  userAgent?: string | null;
+}): Promise<void> {
+  const userEmail = input.userEmail.trim().toLowerCase();
+  const endpoint = input.endpoint.trim();
+  const p256dh = input.p256dh.trim();
+  const auth = input.auth.trim();
+
+  if (!userEmail || !endpoint.startsWith("https://") || !p256dh || !auth) {
+    throw new Error("Invalid push subscription data.");
+  }
+
+  const supabase = getSupabaseAdmin();
+  if (!supabase) return;
+
+  await ensureProfileExists(userEmail);
+  const { error } = await supabase.from("push_subscriptions").upsert(
+    {
+      user_email: userEmail,
+      endpoint,
+      p256dh,
+      auth,
+      user_agent: input.userAgent?.slice(0, 300) ?? null,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: "endpoint" }
+  );
+
+  if (error) {
+    throw new Error(error.message || "Failed to save push subscription.");
+  }
+}
+
+export async function deletePushSubscription(
+  userEmail: string,
+  endpoint?: string | null
+): Promise<void> {
+  const normalized = userEmail.trim().toLowerCase();
+  if (!normalized) return;
+
+  const supabase = getSupabaseAdmin();
+  if (!supabase) return;
+
+  let query = supabase
+    .from("push_subscriptions")
+    .delete()
+    .eq("user_email", normalized);
+  if (endpoint?.trim()) {
+    query = query.eq("endpoint", endpoint.trim());
+  }
+  await query;
+}
+
+export async function dispatchPushToUser(
+  recipientEmail: string,
+  payload: {
+    title: string;
+    body: string;
+    url?: string;
+    tag?: string;
+    icon?: string;
+    badge?: string;
+  }
+): Promise<void> {
+  if (typeof window !== "undefined") return;
+  const recipient = recipientEmail.trim().toLowerCase();
+  if (!recipient) return;
+
+  const supabase = getSupabaseAdmin();
+  if (!supabase) return;
+
+  const { isWebPushConfigured, sendWebPushToSubscriptions } = await import(
+    "@/lib/webPush"
+  );
+  if (!isWebPushConfigured()) return;
+
+  const { data: rows } = await supabase
+    .from("push_subscriptions")
+    .select("endpoint, p256dh, auth")
+    .eq("user_email", recipient)
+    .returns<PushSubscriptionRow[]>();
+
+  if (!rows || rows.length === 0) return;
+
+  await sendWebPushToSubscriptions(rows, payload, async (expiredEndpoint) => {
+    await supabase
+      .from("push_subscriptions")
+      .delete()
+      .eq("endpoint", expiredEndpoint);
+  });
 }
 
 async function removeNotification(input: {
@@ -4916,12 +6448,36 @@ export async function searchProfiles(
       .map((entry) => entry.result);
   }
 
+  interface SearchProfileRow {
+    email: string;
+    first_name: string;
+    last_name: string;
+    handle: string;
+    college: HauCollege;
+    course: string;
+    avatar_url: string;
+    bio: string | null;
+    verified_hau: boolean | null;
+  }
+
+  let profileQuery = supabase
+    .from("profiles")
+    .select("email, first_name, last_name, handle, college, course, avatar_url, bio, verified_hau");
+
+  if (tokens.length > 0) {
+    const firstSafe = tokens[0].replace(/[^a-z0-9._\-\s]/gi, "").trim();
+    if (firstSafe) {
+      profileQuery = profileQuery.or(
+        `first_name.ilike.%${firstSafe}%,last_name.ilike.%${firstSafe}%,handle.ilike.%${firstSafe}%,college.ilike.%${firstSafe}%,course.ilike.%${firstSafe}%`
+      );
+    }
+    profileQuery = profileQuery.limit(40);
+  } else {
+    profileQuery = profileQuery.order("verified_hau", { ascending: false }).limit(24);
+  }
+
   const [profilesRes, followsRes] = await Promise.all([
-    supabase
-      .from("profiles")
-      .select("*")
-      .limit(200)
-      .returns<ProfileRow[]>(),
+    profileQuery.returns<SearchProfileRow[]>(),
     normalizedViewer
       ? supabase
           .from("profile_follows")

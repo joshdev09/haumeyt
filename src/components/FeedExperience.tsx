@@ -29,6 +29,7 @@ import {
   EyeOff,
   Flame,
   Heart,
+  Loader2,
   MapPin,
   MessageCircle,
   Pause,
@@ -45,7 +46,6 @@ import {
 } from "lucide-react";
 import { CreatePostModal } from "@/components/CreatePostModal";
 import { HolographicMusicTwinCard } from "@/components/HolographicMusicTwinCard";
-import { NotificationBellButton } from "@/components/NotificationCenter";
 import { PostMediaViewer } from "@/components/PostMediaViewer";
 import {
   PostOwnerMenu,
@@ -305,7 +305,7 @@ function ReplyItemRow({
           alt={reply.authorName}
           width={26}
           height={26}
-          unoptimized
+          unoptimized={shouldUnoptimizeImage(reply.avatarUrl)}
           className="h-6 w-6 rounded-full object-cover"
         />
       </Link>
@@ -499,6 +499,9 @@ export function FeedExperience() {
 
   // Feed & filter state
   const [posts, setPosts] = useState<FeedPost[]>(SEED_POSTS);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [hasMorePosts, setHasMorePosts] = useState(false);
+  const [loadingMorePosts, setLoadingMorePosts] = useState(false);
   const [activeTab, setActiveTab] = useState<FeedTab>("for-you");
   const [freedomFilter, setFreedomFilter] = useState<
     FreedomWallCategory | "all"
@@ -674,7 +677,7 @@ export function FeedExperience() {
 
       try {
         const [postsRes, storiesRes, twinsRes] = await Promise.all([
-          fetch("/api/posts", { cache: "no-store" }),
+          fetch("/api/posts?limit=20", { cache: "no-store" }),
           fetch("/api/stories", { cache: "no-store" }),
           fetch("/api/music/twins", { cache: "no-store" }),
         ]);
@@ -683,9 +686,13 @@ export function FeedExperience() {
           const data = (await postsRes.json()) as {
             ok?: boolean;
             posts?: FeedPost[];
+            nextCursor?: string | null;
+            hasMore?: boolean;
           };
           if (!cancelled && data.ok && Array.isArray(data.posts)) {
             setPosts(data.posts);
+            setNextCursor(data.nextCursor ?? null);
+            setHasMorePosts(Boolean(data.hasMore && data.nextCursor));
             const repostMap: Record<string, boolean> = {};
             data.posts.forEach((item) => {
               if (item.repostedByMe) {
@@ -778,6 +785,51 @@ export function FeedExperience() {
       cancelled = true;
     };
   }, []);
+
+  const handleLoadMorePosts = useCallback(async () => {
+    if (!nextCursor || loadingMorePosts) return;
+    setLoadingMorePosts(true);
+    playAsmrSfx("tap");
+    try {
+      const res = await fetch(
+        `/api/posts?limit=20&before=${encodeURIComponent(nextCursor)}`,
+        { cache: "no-store" }
+      );
+      const data = (await res.json()) as {
+        ok?: boolean;
+        posts?: FeedPost[];
+        nextCursor?: string | null;
+        hasMore?: boolean;
+      };
+      if (!res.ok || !data.ok || !Array.isArray(data.posts)) {
+        return;
+      }
+      const incoming = data.posts;
+      setPosts((prev) => {
+        const existingIds = new Set(prev.map((p) => p.id));
+        const unique = incoming.filter((p) => !existingIds.has(p.id));
+        return unique.length > 0 ? [...prev, ...unique] : prev;
+      });
+      setRepostedByMe((prev) => {
+        const next = { ...prev };
+        incoming.forEach((item) => {
+          if (item.repostedByMe) next[item.id] = true;
+        });
+        return next;
+      });
+      setNextCursor(data.nextCursor ?? null);
+      setHasMorePosts(Boolean(data.hasMore && data.nextCursor));
+      setLiveAnnouncement(
+        incoming.length > 0
+          ? `Loaded ${incoming.length} more posts.`
+          : "No more posts to load."
+      );
+    } catch {
+      setLiveAnnouncement("Could not load more posts. Please try again.");
+    } finally {
+      setLoadingMorePosts(false);
+    }
+  }, [loadingMorePosts, nextCursor]);
 
   const activeGroupIndex = useMemo(() => {
     if (!activeViewer) return -1;
@@ -1837,7 +1889,7 @@ export function FeedExperience() {
   const featuredEvent = SEED_CAMPUS_EVENTS[0];
 
   return (
-    <div className="mx-auto w-full max-w-6xl overflow-x-clip px-0 py-2 sm:px-4 sm:py-5 md:pt-0 lg:px-8 lg:pt-0 lg:pb-6">
+    <div className="mx-auto w-full max-w-6xl overflow-x-clip px-0 py-2 sm:px-4 sm:py-5 lg:px-8 lg:py-6">
       <div
         role="status"
         aria-live="polite"
@@ -1853,15 +1905,7 @@ export function FeedExperience() {
           aria-label="Campus feed"
           className="mx-auto w-full min-w-0 max-w-2xl space-y-3.5 px-3 sm:space-y-4 sm:px-0 lg:mx-0"
         >
-          {/* Header Strip */}
-          <div className="-mb-3.5 flex items-center justify-between gap-2 px-0.5 sm:-mb-4 md:sticky md:top-0 md:z-20 md:-mx-2 md:mb-0 md:border-b md:border-zinc-200/75 md:bg-[#FAFAFB]/90 md:px-2 md:py-3 md:backdrop-blur-md">
-            <h1 className="sr-only truncate text-lg font-bold tracking-tight text-zinc-950 md:not-sr-only sm:text-xl">
-              HAUmeyt
-            </h1>
-            <div className="hidden md:flex">
-              <NotificationBellButton />
-            </div>
-          </div>
+          <h1 className="sr-only">HAUmeyt Campus Feed</h1>
 
           {/* IG-Style Stories Tray */}
           <div className="relative py-1">
@@ -2262,7 +2306,7 @@ export function FeedExperience() {
                                 alt={post.authorName}
                                 width={40}
                                 height={40}
-                                unoptimized
+                                unoptimized={shouldUnoptimizeImage(post.authorAvatar)}
                                 className="h-10 w-10 rounded-full object-cover ring-1 ring-zinc-200 transition hover:opacity-90"
                               />
                             </Link>
@@ -2776,13 +2820,35 @@ export function FeedExperience() {
               )}
             </AnimatePresence>
             </div>
+            {hasMorePosts && nextCursor && (
+              <div className="mt-4 flex justify-center">
+                <button
+                  type="button"
+                  disabled={loadingMorePosts}
+                  aria-busy={loadingMorePosts}
+                  onClick={() => void handleLoadMorePosts()}
+                  className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-full border border-zinc-400 bg-white px-6 text-sm font-semibold text-zinc-900 shadow-2xs transition hover:border-zinc-700 hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {loadingMorePosts && (
+                    <Loader2
+                      aria-hidden="true"
+                      className="h-4 w-4 animate-spin text-[#7B1113]"
+                      strokeWidth={1.75}
+                    />
+                  )}
+                  <span>
+                    {loadingMorePosts ? "Loading..." : "Load more posts"}
+                  </span>
+                </button>
+              </div>
+            )}
           </SkeletonReveal>
         </section>
 
         {/* Sticky Right Campus Pulse Rail (lg+ Desktop) */}
         <aside
           aria-label="Campus highlights"
-          className="subtle-scrollbar sticky top-6 hidden max-h-[calc(100dvh-1.5rem)] w-80 shrink-0 space-y-4 overflow-y-auto overscroll-contain pr-1 pb-6 lg:block xl:w-[336px]"
+          className="no-scrollbar sticky top-6 hidden max-h-[calc(100dvh-1.5rem)] w-80 shrink-0 space-y-4 overflow-y-auto overscroll-contain pb-6 lg:block xl:w-[336px]"
         >
           {/* 1. Quick Tap ID Card */}
           <Link
@@ -2797,7 +2863,9 @@ export function FeedExperience() {
                   alt={`${currentUser.firstName} ${currentUser.lastName}`}
                   width={40}
                   height={40}
-                  unoptimized
+                  unoptimized={shouldUnoptimizeImage(
+                    currentUser.avatarUrl || DEMO_USER_PROFILE.avatarUrl
+                  )}
                   className="h-10 w-10 shrink-0 rounded-full object-cover ring-1 ring-zinc-200"
                 />
                 <div>

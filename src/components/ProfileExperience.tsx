@@ -788,7 +788,7 @@ export function ProfileExperience() {
                 alt={`${profile.firstName} ${profile.lastName} avatar`}
                 width={80}
                 height={80}
-                unoptimized
+                unoptimized={shouldUnoptimizeImage(profile.avatarUrl)}
                 className="h-16 w-16 shrink-0 rounded-full bg-zinc-900 object-cover ring-2 ring-white/15 sm:h-20 sm:w-20"
               />
 
@@ -903,10 +903,29 @@ export function ProfileExperience() {
               />
               <span>{profile.email}</span>
             </span>
-            <span className="inline-flex shrink-0 items-center gap-1.5 font-medium tabular-nums text-zinc-200">
-              <IdCard aria-hidden="true" className="h-3.5 w-3.5 text-zinc-300" strokeWidth={1.5} />
-              <span>{profile.rfidTagId ?? "HAU-2026-0418"}</span>
-            </span>
+            {profile.rfidTagId &&
+            profile.rfidTagId.trim().toLowerCase() !== "hau-2026-0418" ? (
+              <span className="inline-flex shrink-0 items-center gap-1.5 font-medium tabular-nums text-zinc-200">
+                <IdCard
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5 text-zinc-300"
+                  strokeWidth={1.5}
+                />
+                <span>{profile.rfidTagId}</span>
+              </span>
+            ) : (
+              <Link
+                href="/tap-id"
+                className="inline-flex min-h-[32px] shrink-0 items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-3 py-1 font-medium text-white transition hover:bg-white/20 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+              >
+                <IdCard
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5 text-zinc-200"
+                  strokeWidth={1.5}
+                />
+                <span>Set up RFID ID</span>
+              </Link>
+            )}
           </div>
         </div>
       </section>
@@ -1038,7 +1057,7 @@ export function ProfileExperience() {
                                 alt={profile.firstName}
                                 width={40}
                                 height={40}
-                                unoptimized
+                                unoptimized={shouldUnoptimizeImage(profile.avatarUrl)}
                                 className="h-10 w-10 shrink-0 rounded-full object-cover ring-1 ring-zinc-200"
                               />
                             )}
@@ -1395,7 +1414,7 @@ export function ProfileExperience() {
                                 alt={post.authorName}
                                 width={40}
                                 height={40}
-                                unoptimized
+                                unoptimized={shouldUnoptimizeImage(post.authorAvatar)}
                                 className="h-10 w-10 rounded-full object-cover ring-1 ring-zinc-200"
                               />
                             </Link>
@@ -1535,7 +1554,7 @@ export function ProfileExperience() {
                               alt={profile.firstName}
                               width={28}
                               height={28}
-                              unoptimized
+                              unoptimized={shouldUnoptimizeImage(profile.avatarUrl)}
                               className="h-7 w-7 rounded-full object-cover ring-1 ring-zinc-200"
                             />
                           </div>
@@ -1967,7 +1986,7 @@ export function ProfileExperience() {
                               alt={`${student.firstName} ${student.lastName}`}
                               width={40}
                               height={40}
-                              unoptimized
+                              unoptimized={shouldUnoptimizeImage(student.avatarUrl)}
                               className="h-10 w-10 shrink-0 rounded-full object-cover ring-1 ring-zinc-200"
                             />
                             <div className="min-w-0">

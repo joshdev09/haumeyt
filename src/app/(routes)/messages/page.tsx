@@ -1,25 +1,21 @@
+import { Suspense } from "react";
 import type { Metadata } from "next";
-import { MessagesConstructionCover } from "@/components/MessagesConstructionCover";
 import { MessagesExperience } from "@/components/MessagesExperience";
 import { PageTransition } from "@/components/PageTransition";
-
-// Set to false to remove the construction cover and reveal MessagesExperience.
-const SHOW_MESSAGES_CONSTRUCTION_COVER = true;
+import { GenericPageSkeleton } from "@/components/SkeletonReveal";
 
 export const metadata: Metadata = {
   title: "Messages | HAUmeyt",
   description:
-    "Direct messaging for verified HAU Angelites with document sharing, campus snaps, voice/video calls, and Session Details cards.",
+    "Direct messaging for verified HAU Angelites with following and followers search and 24-hour Campus Notes.",
 };
 
 export default function MessagesPage() {
   return (
     <PageTransition>
-      {SHOW_MESSAGES_CONSTRUCTION_COVER ? (
-        <MessagesConstructionCover />
-      ) : (
+      <Suspense fallback={<GenericPageSkeleton />}>
         <MessagesExperience />
-      )}
+      </Suspense>
     </PageTransition>
   );
 }

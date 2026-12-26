@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import { SearchInputWithDissolve } from "@/components/SearchInputWithDissolve";
 import { MusicTwinSkeleton, SkeletonReveal } from "@/components/SkeletonReveal";
+import SongClipTrimmer from "@/components/SongClipTrimmer";
 import {
   type AvatarAccent,
   buildDarkGlassGlow,
@@ -416,6 +417,29 @@ interface PlayPreviewRequest {
   title: string;
   artist: string;
   previewUrl?: string;
+  clipStartSec?: number;
+  clipDurationSec?: number;
+}
+
+function formatClipTime(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
+  const total = Math.floor(seconds);
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${mins}:${secs.toString().padStart(2, "0")}`;
+}
+
+function formatClipRangeBadge(
+  start?: number,
+  duration?: number
+): string | null {
+  if (typeof start !== "number" || typeof duration !== "number") return null;
+  if (!Number.isFinite(start) || !Number.isFinite(duration) || duration < 5) {
+    return null;
+  }
+  const safeStart = Math.max(0, start);
+  const safeEnd = Math.min(30, safeStart + duration);
+  return `Clip ${formatClipTime(safeStart)} to ${formatClipTime(safeEnd)}`;
 }
 
 function YourMusicCard({
@@ -570,6 +594,8 @@ function YourMusicCard({
                     title: card.topTrack.title,
                     artist: card.topTrack.artist,
                     previewUrl: card.topTrack.previewUrl,
+                    clipStartSec: card.topTrack.clipStartSec,
+                    clipDurationSec: card.topTrack.clipDurationSec,
                   })
                 }
                 aria-label={
@@ -616,7 +642,7 @@ function YourMusicCard({
               )}
             </div>
             {card.favoriteTracks.length > 0 ? (
-              <div className="subtle-scrollbar h-[96px] divide-y divide-white/10 overflow-y-auto rounded-2xl border border-white/15 bg-white/[0.05] backdrop-blur-md">
+              <div className="no-scrollbar h-[96px] divide-y divide-white/10 overflow-y-auto overscroll-contain rounded-2xl border border-white/15 bg-white/[0.05] backdrop-blur-md">
                 {card.favoriteTracks.map((track) => {
                   const trackKey = `my-music-card-repeat-${track.id}`;
                   const isTrackPlaying = playingKey === trackKey;
@@ -638,6 +664,8 @@ function YourMusicCard({
                           title: track.title,
                           artist: track.artist,
                           previewUrl: track.previewUrl,
+                          clipStartSec: track.clipStartSec,
+                          clipDurationSec: track.clipDurationSec,
                         })
                       }
                       className={cn(
@@ -875,6 +903,8 @@ function MusicTwinCard({
                     title: twin.topTrack.title,
                     artist: twin.topTrack.artist,
                     previewUrl: twin.topTrack.previewUrl,
+                    clipStartSec: twin.topTrack.clipStartSec,
+                    clipDurationSec: twin.topTrack.clipDurationSec,
                   })
                 }
                 aria-label={
@@ -921,7 +951,7 @@ function MusicTwinCard({
                   </span>
                 )}
               </div>
-              <div className="subtle-scrollbar h-[96px] divide-y divide-white/10 overflow-y-auto rounded-2xl border border-white/15 bg-white/[0.05] backdrop-blur-md">
+              <div className="no-scrollbar h-[96px] divide-y divide-white/10 overflow-y-auto overscroll-contain rounded-2xl border border-white/15 bg-white/[0.05] backdrop-blur-md">
                 {twin.sharedTracks.map((track) => {
                   const trackKey = `${twin.id}-repeat-${track.id}`;
                   const isTrackPlaying = playingKey === trackKey;
@@ -943,6 +973,8 @@ function MusicTwinCard({
                           title: track.title,
                           artist: track.artist,
                           previewUrl: track.previewUrl,
+                          clipStartSec: track.clipStartSec,
+                          clipDurationSec: track.clipDurationSec,
                         })
                       }
                       className={cn(
@@ -1179,7 +1211,7 @@ function MusicTwinDetailModal({
         </div>
 
         {/* Scrollable Body */}
-        <div className="subtle-scrollbar relative z-10 flex-1 space-y-5 overflow-y-auto p-5">
+        <div className="no-scrollbar relative z-10 flex-1 space-y-5 overflow-y-auto overscroll-contain p-5">
           <div className="flex items-start justify-between gap-4">
             <div className="flex min-w-0 items-center gap-4">
               <Image
@@ -1367,6 +1399,8 @@ function MusicTwinDetailModal({
                     title: twin.topTrack.title,
                     artist: twin.topTrack.artist,
                     previewUrl: twin.topTrack.previewUrl,
+                    clipStartSec: twin.topTrack.clipStartSec,
+                    clipDurationSec: twin.topTrack.clipDurationSec,
                   })
                 }
                 aria-label={
@@ -1428,6 +1462,8 @@ function MusicTwinDetailModal({
                           title: track.title,
                           artist: track.artist,
                           previewUrl: track.previewUrl,
+                          clipStartSec: track.clipStartSec,
+                          clipDurationSec: track.clipDurationSec,
                         })
                       }
                       className={cn(
@@ -1617,6 +1653,14 @@ function EditMusicCardModal({
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
+  type TrimmingTarget =
+    | { kind: "top" }
+    | { kind: "repeat"; trackId: string };
+
+  const [trimmingTarget, setTrimmingTarget] = useState<TrimmingTarget | null>(
+    null
+  );
+
   useEffect(() => {
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
@@ -1790,6 +1834,77 @@ function EditMusicCardModal({
   function handleRemoveFavoriteTrack(id: string) {
     playAsmrSfx("tap");
     setDraftFavorites((prev) => prev.filter((track) => track.id !== id));
+    if (trimmingTarget?.kind === "repeat" && trimmingTarget.trackId === id) {
+      setTrimmingTarget(null);
+    }
+  }
+
+  function handleClearTopTrack() {
+    playAsmrSfx("tap");
+    setDraftTopTrack((prev) => ({
+      id: "top-track",
+      title: "",
+      artist: "",
+      duration: "",
+      albumColor: prev.albumColor,
+    }));
+    if (trimmingTarget?.kind === "top") {
+      setTrimmingTarget(null);
+    }
+  }
+
+  function handleToggleTrimmer(target: TrimmingTarget) {
+    playAsmrSfx("tap");
+    onStopPreview();
+    setTrimmingTarget((prev) => {
+      if (!prev) return target;
+      if (prev.kind === "top" && target.kind === "top") return null;
+      if (
+        prev.kind === "repeat" &&
+        target.kind === "repeat" &&
+        prev.trackId === target.trackId
+      ) {
+        return null;
+      }
+      return target;
+    });
+  }
+
+  function handleApplyTopClip(clip: {
+    clipStartSec: number;
+    clipDurationSec: number;
+    previewUrl?: string;
+  }) {
+    setDraftTopTrack((prev) => ({
+      ...prev,
+      clipStartSec: clip.clipStartSec,
+      clipDurationSec: clip.clipDurationSec,
+      ...(clip.previewUrl ? { previewUrl: clip.previewUrl } : {}),
+    }));
+    setTrimmingTarget(null);
+  }
+
+  function handleApplyRepeatClip(
+    trackId: string,
+    clip: {
+      clipStartSec: number;
+      clipDurationSec: number;
+      previewUrl?: string;
+    }
+  ) {
+    setDraftFavorites((prev) =>
+      prev.map((item) =>
+        item.id === trackId
+          ? {
+              ...item,
+              clipStartSec: clip.clipStartSec,
+              clipDurationSec: clip.clipDurationSec,
+              ...(clip.previewUrl ? { previewUrl: clip.previewUrl } : {}),
+            }
+          : item
+      )
+    );
+    setTrimmingTarget(null);
   }
 
   function handleToggleTag(tag: string) {
@@ -1961,7 +2076,7 @@ function EditMusicCardModal({
         </div>
 
         <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
-          <div className="subtle-scrollbar flex-1 space-y-6 overflow-y-auto px-5 py-5">
+          <div className="no-scrollbar flex-1 space-y-6 overflow-y-auto overscroll-contain px-5 py-5">
             {/* Live Smoked-Glass Preview */}
             <div>
               <p className="mb-2 text-xs font-semibold text-zinc-800">
@@ -2260,8 +2375,15 @@ function EditMusicCardModal({
                 </span>
               </div>
 
-              <div className="rounded-2xl border border-zinc-200 bg-zinc-50/80 p-3">
-                <div className="flex items-center justify-between gap-3">
+              <div
+                className={cn(
+                  "space-y-2.5 rounded-2xl border p-3 transition-colors",
+                  trimmingTarget?.kind === "top"
+                    ? "border-[#7B1113]/50 bg-rose-50/50"
+                    : "border-zinc-200 bg-zinc-50/80"
+                )}
+              >
+                <div className="flex items-center justify-between gap-2">
                   <div className="flex min-w-0 items-center gap-3">
                     <TrackArtworkTile
                       artworkUrl={draftTopTrack.artworkUrl}
@@ -2277,53 +2399,214 @@ function EditMusicCardModal({
                         {draftTopTrack.title || "Select a Top Track above"}
                       </p>
                       <p className="truncate text-xs text-zinc-700 tabular-nums">
-                        {draftTopTrack.artist} · {draftTopTrack.duration}
+                        {draftTopTrack.artist
+                          ? `${draftTopTrack.artist}${draftTopTrack.duration ? ` · ${draftTopTrack.duration}` : ""}`
+                          : "Search a song above to set your Top Track"}
+                        {formatClipRangeBadge(
+                          draftTopTrack.clipStartSec,
+                          draftTopTrack.clipDurationSec
+                        ) && (
+                          <span className="ml-1.5 font-semibold text-[#7B1113]">
+                            ·{" "}
+                            {formatClipRangeBadge(
+                              draftTopTrack.clipStartSec,
+                              draftTopTrack.clipDurationSec
+                            )}
+                          </span>
+                        )}
                       </p>
                     </div>
                   </div>
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    <button
+                      type="button"
+                      disabled={!draftTopTrack.title.trim()}
+                      aria-label={`Choose which part of ${draftTopTrack.title || "Top Track"} plays`}
+                      aria-pressed={trimmingTarget?.kind === "top"}
+                      title="Pick song clip"
+                      onClick={() => handleToggleTrimmer({ kind: "top" })}
+                      className={cn(
+                        "inline-flex h-11 w-11 min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-full transition disabled:cursor-not-allowed disabled:opacity-40",
+                        focusRingClasses,
+                        trimmingTarget?.kind === "top"
+                          ? "bg-[#7B1113] text-white"
+                          : "text-zinc-700 hover:bg-zinc-200/70 hover:text-zinc-950"
+                      )}
+                    >
+                      <Pencil
+                        aria-hidden="true"
+                        className="h-4 w-4"
+                        strokeWidth={1.5}
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={
+                        !draftTopTrack.title.trim() &&
+                        !draftTopTrack.artist.trim()
+                      }
+                      onClick={handleClearTopTrack}
+                      aria-label="Remove Top Track"
+                      className={cn(
+                        "inline-flex h-11 w-11 min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-full text-zinc-700 transition hover:bg-rose-50 hover:text-[#7B1113] disabled:cursor-not-allowed disabled:opacity-40",
+                        focusRingClasses
+                      )}
+                    >
+                      <Trash2
+                        aria-hidden="true"
+                        className="h-4 w-4"
+                        strokeWidth={1.5}
+                      />
+                    </button>
+                  </div>
                 </div>
+
+                <AnimatePresence initial={false}>
+                  {trimmingTarget?.kind === "top" &&
+                    draftTopTrack.title.trim() && (
+                      <motion.div
+                        key="trimmer-top"
+                        initial={
+                          prefersReducedMotion
+                            ? { opacity: 0 }
+                            : { opacity: 0, height: 0 }
+                        }
+                        animate={{ opacity: 1, height: "auto" }}
+                        exit={
+                          prefersReducedMotion
+                            ? { opacity: 0 }
+                            : { opacity: 0, height: 0 }
+                        }
+                        transition={{ duration: 0.22, ease: "easeOut" }}
+                        className="overflow-hidden"
+                      >
+                        <SongClipTrimmer
+                          track={draftTopTrack}
+                          reducedMotion={Boolean(prefersReducedMotion)}
+                          onApply={handleApplyTopClip}
+                          onCancel={() => setTrimmingTarget(null)}
+                        />
+                      </motion.div>
+                    )}
+                </AnimatePresence>
               </div>
 
               {draftFavorites.length > 0 && (
-                <div className="divide-y divide-zinc-200 rounded-2xl border border-zinc-200 bg-white">
-                  {draftFavorites.map((track, index) => (
-                    <div
-                      key={track.id}
-                      className="flex items-center justify-between gap-2 px-3 py-2"
-                    >
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <TrackArtworkTile
-                          artworkUrl={track.artworkUrl}
-                          albumColor={track.albumColor}
-                          title={track.title || `Track ${index + 1}`}
-                          sizeClass="h-9 w-9"
-                        />
-                        <div className="min-w-0">
-                          <p className="truncate text-xs font-semibold text-zinc-950">
-                            {track.title || `Track ${index + 1}`}
-                          </p>
-                          <p className="truncate text-xs text-zinc-700 tabular-nums">
-                            {track.artist || "Artist"} · {track.duration}
-                          </p>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveFavoriteTrack(track.id)}
-                        aria-label={`Remove ${track.title || `track ${index + 1}`}`}
+                <div className="divide-y divide-zinc-200 overflow-hidden rounded-2xl border border-zinc-200 bg-white">
+                  {draftFavorites.map((track, index) => {
+                    const isTrimmingThis =
+                      trimmingTarget?.kind === "repeat" &&
+                      trimmingTarget.trackId === track.id;
+                    const clipBadge = formatClipRangeBadge(
+                      track.clipStartSec,
+                      track.clipDurationSec
+                    );
+                    return (
+                      <div
+                        key={track.id}
                         className={cn(
-                          "inline-flex h-11 w-11 min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-full text-zinc-700 transition hover:bg-rose-50 hover:text-[#7B1113]",
-                          focusRingClasses
+                          "space-y-2.5 px-3 py-2 transition-colors",
+                          isTrimmingThis && "bg-rose-50/50"
                         )}
                       >
-                        <Trash2
-                          aria-hidden="true"
-                          className="h-4 w-4"
-                          strokeWidth={1.5}
-                        />
-                      </button>
-                    </div>
-                  ))}
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <TrackArtworkTile
+                              artworkUrl={track.artworkUrl}
+                              albumColor={track.albumColor}
+                              title={track.title || `Track ${index + 1}`}
+                              sizeClass="h-9 w-9"
+                            />
+                            <div className="min-w-0">
+                              <p className="truncate text-xs font-semibold text-zinc-950">
+                                {track.title || `Track ${index + 1}`}
+                              </p>
+                              <p className="truncate text-xs text-zinc-700 tabular-nums">
+                                {track.artist || "Artist"} · {track.duration}
+                                {clipBadge && (
+                                  <span className="ml-1.5 font-semibold text-[#7B1113]">
+                                    · {clipBadge}
+                                  </span>
+                                )}
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-0.5">
+                            <button
+                              type="button"
+                              aria-label={`Choose which part of ${track.title || `track ${index + 1}`} plays`}
+                              aria-pressed={isTrimmingThis}
+                              title="Pick song clip"
+                              onClick={() =>
+                                handleToggleTrimmer({
+                                  kind: "repeat",
+                                  trackId: track.id,
+                                })
+                              }
+                              className={cn(
+                                "inline-flex h-11 w-11 min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-full transition",
+                                focusRingClasses,
+                                isTrimmingThis
+                                  ? "bg-[#7B1113] text-white"
+                                  : "text-zinc-700 hover:bg-zinc-100 hover:text-zinc-950"
+                              )}
+                            >
+                              <Pencil
+                                aria-hidden="true"
+                                className="h-4 w-4"
+                                strokeWidth={1.5}
+                              />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveFavoriteTrack(track.id)}
+                              aria-label={`Remove ${track.title || `track ${index + 1}`}`}
+                              className={cn(
+                                "inline-flex h-11 w-11 min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-full text-zinc-700 transition hover:bg-rose-50 hover:text-[#7B1113]",
+                                focusRingClasses
+                              )}
+                            >
+                              <Trash2
+                                aria-hidden="true"
+                                className="h-4 w-4"
+                                strokeWidth={1.5}
+                              />
+                            </button>
+                          </div>
+                        </div>
+
+                        <AnimatePresence initial={false}>
+                          {isTrimmingThis && (
+                            <motion.div
+                              key={`trimmer-${track.id}`}
+                              initial={
+                                prefersReducedMotion
+                                  ? { opacity: 0 }
+                                  : { opacity: 0, height: 0 }
+                              }
+                              animate={{ opacity: 1, height: "auto" }}
+                              exit={
+                                prefersReducedMotion
+                                  ? { opacity: 0 }
+                                  : { opacity: 0, height: 0 }
+                              }
+                              transition={{ duration: 0.22, ease: "easeOut" }}
+                              className="overflow-hidden pb-1"
+                            >
+                              <SongClipTrimmer
+                                track={track}
+                                reducedMotion={Boolean(prefersReducedMotion)}
+                                onApply={(clip) =>
+                                  handleApplyRepeatClip(track.id, clip)
+                                }
+                                onCancel={() => setTrimmingTarget(null)}
+                              />
+                            </motion.div>
+                          )}
+                        </AnimatePresence>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -2555,6 +2838,9 @@ export function MusicTwinExperience() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const playbackRequestIdRef = useRef(0);
   const activeAudioKeyRef = useRef<string | null>(null);
+  const activeClipWindowRef = useRef<{ startSec: number; endSec: number } | null>(
+    null
+  );
   const [playingKey, setPlayingKey] = useState<string | null>(null);
   const [loadingPreviewKey, setLoadingPreviewKey] = useState<string | null>(
     null
@@ -2567,25 +2853,39 @@ export function MusicTwinExperience() {
 
     const handleEnded = () => {
       activeAudioKeyRef.current = null;
+      activeClipWindowRef.current = null;
       setPlayingKey(null);
+    };
+    const handleTimeUpdate = () => {
+      const win = activeClipWindowRef.current;
+      if (win && audio.currentTime >= win.endSec) {
+        audio.pause();
+        activeAudioKeyRef.current = null;
+        activeClipWindowRef.current = null;
+        setPlayingKey(null);
+      }
     };
     const handleError = () => {
       if (!activeAudioKeyRef.current) return;
       activeAudioKeyRef.current = null;
+      activeClipWindowRef.current = null;
       setPlayingKey(null);
       setLoadingPreviewKey(null);
       setLiveAnnouncement("Audio preview unavailable for this track.");
     };
 
     audio.addEventListener("ended", handleEnded);
+    audio.addEventListener("timeupdate", handleTimeUpdate);
     audio.addEventListener("error", handleError);
 
     return () => {
       playbackRequestIdRef.current += 1;
       activeAudioKeyRef.current = null;
+      activeClipWindowRef.current = null;
       audio.pause();
       audio.src = "";
       audio.removeEventListener("ended", handleEnded);
+      audio.removeEventListener("timeupdate", handleTimeUpdate);
       audio.removeEventListener("error", handleError);
       audioRef.current = null;
     };
@@ -2598,6 +2898,7 @@ export function MusicTwinExperience() {
     }
     playbackRequestIdRef.current += 1;
     activeAudioKeyRef.current = null;
+    activeClipWindowRef.current = null;
     const audio = audioRef.current;
     if (audio) {
       audio.pause();
@@ -2717,7 +3018,41 @@ export function MusicTwinExperience() {
       }
 
       try {
+        const startSec =
+          typeof req.clipStartSec === "number" && req.clipStartSec > 0
+            ? req.clipStartSec
+            : 0;
+        const endSec =
+          typeof req.clipDurationSec === "number" && req.clipDurationSec >= 5
+            ? Math.min(30, startSec + req.clipDurationSec)
+            : null;
+        activeClipWindowRef.current =
+          endSec !== null ? { startSec, endSec } : null;
+
         audio.src = previewUrl;
+        if (startSec > 0) {
+          await new Promise<void>((resolve) => {
+            if (audio.readyState >= 1) {
+              resolve();
+              return;
+            }
+            const onReady = () => {
+              audio.removeEventListener("loadedmetadata", onReady);
+              audio.removeEventListener("error", onReady);
+              resolve();
+            };
+            audio.addEventListener("loadedmetadata", onReady, { once: true });
+            audio.addEventListener("error", onReady, { once: true });
+          });
+          if (playbackRequestIdRef.current !== requestId) {
+            return;
+          }
+          const maxSeek = Number.isFinite(audio.duration)
+            ? Math.max(0, audio.duration - 1)
+            : 29;
+          audio.currentTime = Math.min(startSec, maxSeek);
+        }
+
         await audio.play();
         if (playbackRequestIdRef.current !== requestId) {
           audio.pause();
@@ -2728,6 +3063,7 @@ export function MusicTwinExperience() {
       } catch {
         if (playbackRequestIdRef.current === requestId) {
           activeAudioKeyRef.current = null;
+          activeClipWindowRef.current = null;
           setPlayingKey(null);
           setLiveAnnouncement(`Could not play preview of ${req.title}.`);
         }
@@ -3177,7 +3513,7 @@ export function MusicTwinExperience() {
 
               {/* Quick-pick artist chips or live song results */}
               {pickerResults.length > 0 ? (
-                <div className="subtle-scrollbar max-h-56 divide-y divide-white/10 overflow-y-auto rounded-2xl border border-white/15 bg-black/35 backdrop-blur-md">
+                <div className="no-scrollbar max-h-56 divide-y divide-white/10 overflow-y-auto overscroll-contain rounded-2xl border border-white/15 bg-black/35 backdrop-blur-md">
                   {pickerSource === "spotify" && (
                     <div className="px-3 py-1.5 text-xs font-medium text-emerald-200">
                       Matched from Spotify link

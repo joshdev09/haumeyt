@@ -9,6 +9,7 @@ import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Loader2, Search, ShieldCheck } from "lucide-react";
 import { SearchInputWithDissolve } from "@/components/SearchInputWithDissolve";
 import { SkeletonBlock } from "@/components/SkeletonReveal";
+import { shouldUnoptimizeImage } from "@/lib/mediaUtils";
 import { cn, playAsmrSfx, profileHrefFromHandle } from "@/lib/utils";
 import type { ProfileSearchResult } from "@/types";
 
@@ -143,7 +144,7 @@ function SearchResultsList({
                   alt={`${person.firstName} ${person.lastName}`}
                   width={36}
                   height={36}
-                  unoptimized
+                  unoptimized={shouldUnoptimizeImage(person.avatarUrl)}
                   className="h-9 w-9 shrink-0 rounded-full object-cover ring-1 ring-zinc-300"
                 />
                 <div className="min-w-0 flex-1">

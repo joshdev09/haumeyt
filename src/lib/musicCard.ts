@@ -159,11 +159,43 @@ function normalizeDuration(value: unknown): string {
   return trimmed || "3:30";
 }
 
+function sanitizeClipStartSec(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+  const clamped = Math.min(25, Math.max(0, value));
+  return Math.round(clamped * 10) / 10;
+}
+
+function sanitizeClipDurationSec(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+  const rounded = Math.round(value);
+  if (rounded < 5 || rounded > 30) return undefined;
+  return rounded;
+}
+
+function normalizeClipWindow(
+  rawStart: unknown,
+  rawDuration: unknown
+): { clipStartSec?: number; clipDurationSec?: number } {
+  const clipDurationSec = sanitizeClipDurationSec(rawDuration);
+  const parsedStart = sanitizeClipStartSec(rawStart);
+  if (clipDurationSec === undefined && parsedStart === undefined) {
+    return {};
+  }
+  const effectiveDuration = clipDurationSec ?? 15;
+  const maxStart = Math.max(0, 30 - effectiveDuration);
+  const clipStartSec = Math.min(maxStart, parsedStart ?? 0);
+  return {
+    clipStartSec: Math.round(clipStartSec * 10) / 10,
+    ...(clipDurationSec !== undefined ? { clipDurationSec } : {}),
+  };
+}
+
 function normalizeTrackFields(
   track: Partial<UserMusicCardTrack>,
   fallbackId: string,
   fallbackIndex: number
 ): UserMusicCardTrack {
+  const clip = normalizeClipWindow(track.clipStartSec, track.clipDurationSec);
   return {
     id: track.id?.trim() || fallbackId,
     title: track.title?.trim() || "Untitled Track",
@@ -174,6 +206,12 @@ function normalizeTrackFields(
     previewUrl: sanitizeHttpsUrl(track.previewUrl),
     genre: sanitizeGenre(track.genre),
     spotifyUrl: sanitizeHttpsUrl(track.spotifyUrl),
+    ...(clip.clipStartSec !== undefined
+      ? { clipStartSec: clip.clipStartSec }
+      : {}),
+    ...(clip.clipDurationSec !== undefined
+      ? { clipDurationSec: clip.clipDurationSec }
+      : {}),
   };
 }
 
@@ -323,6 +361,10 @@ export function sanitizeMusicCardInput(
     };
   }
 
+  const topClip = normalizeClipWindow(
+    topObj.clipStartSec,
+    topObj.clipDurationSec
+  );
   const topTrack: UserMusicCardTrack = {
     id: "top-track",
     title: topTitle,
@@ -333,6 +375,12 @@ export function sanitizeMusicCardInput(
     previewUrl: sanitizeHttpsUrl(topObj.previewUrl),
     genre: sanitizeGenre(topObj.genre),
     spotifyUrl: sanitizeHttpsUrl(topObj.spotifyUrl),
+    ...(topClip.clipStartSec !== undefined
+      ? { clipStartSec: topClip.clipStartSec }
+      : {}),
+    ...(topClip.clipDurationSec !== undefined
+      ? { clipDurationSec: topClip.clipDurationSec }
+      : {}),
   };
 
   const favoriteTracks: UserMusicCardTrack[] = [];
@@ -367,6 +415,10 @@ export function sanitizeMusicCardInput(
       }
 
       const rawId = typeof row.id === "string" ? row.id.trim() : "";
+      const rowClip = normalizeClipWindow(
+        row.clipStartSec,
+        row.clipDurationSec
+      );
       favoriteTracks.push({
         id: rawId && rawId.length <= 40 ? rawId : `track-${i + 1}`,
         title,
@@ -377,6 +429,12 @@ export function sanitizeMusicCardInput(
         previewUrl: sanitizeHttpsUrl(row.previewUrl),
         genre: sanitizeGenre(row.genre),
         spotifyUrl: sanitizeHttpsUrl(row.spotifyUrl),
+        ...(rowClip.clipStartSec !== undefined
+          ? { clipStartSec: rowClip.clipStartSec }
+          : {}),
+        ...(rowClip.clipDurationSec !== undefined
+          ? { clipDurationSec: rowClip.clipDurationSec }
+          : {}),
       });
     }
   }

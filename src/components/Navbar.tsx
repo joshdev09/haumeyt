@@ -20,6 +20,7 @@ import { NotificationBellButton } from "@/components/NotificationCenter";
 import { PwaInstallModal } from "@/components/PwaInstallModal";
 import { UserSearchBar } from "@/components/UserSearchBar";
 import { DEMO_USER_PROFILE } from "@/lib/db";
+import { shouldUnoptimizeImage } from "@/lib/mediaUtils";
 import {
   getPwaInstallSnapshot,
   getServerPwaInstallSnapshot,
@@ -217,6 +218,7 @@ export function Navbar() {
                 </Link>
               );
             })}
+            <NotificationBellButton variant="nav-item" />
           </nav>
         </div>
 
@@ -238,7 +240,7 @@ export function Navbar() {
               alt={`${profile.firstName} avatar`}
               width={36}
               height={36}
-              unoptimized
+              unoptimized={shouldUnoptimizeImage(profile.avatarUrl)}
               className="h-9 w-9 rounded-full object-cover"
             />
             <div className="min-w-0 flex-1">
@@ -376,7 +378,7 @@ export function Navbar() {
                         aria-hidden="true"
                         width={26}
                         height={26}
-                        unoptimized
+                        unoptimized={shouldUnoptimizeImage(profile.avatarUrl)}
                         className={cn(
                           "h-6.5 w-6.5 rounded-full object-cover transition",
                           active

@@ -37,6 +37,7 @@ import {
 import { SharePostModal } from "@/components/SharePostModal";
 import { SkeletonBlock, SkeletonReveal } from "@/components/SkeletonReveal";
 import { DEMO_USER_PROFILE } from "@/lib/db";
+import { shouldUnoptimizeImage } from "@/lib/mediaUtils";
 import {
   cn,
   getStoredProfile,
@@ -142,7 +143,7 @@ function ThreadReplyRow({
             alt={reply.authorName}
             width={isNested ? 32 : 38}
             height={isNested ? 32 : 38}
-            unoptimized
+            unoptimized={shouldUnoptimizeImage(reply.avatarUrl)}
             className={cn(
               "rounded-full object-cover ring-1 ring-zinc-200",
               isNested ? "h-8 w-8" : "h-9 w-9"
@@ -857,7 +858,7 @@ export function PostThreadExperience() {
                       alt={post.authorName}
                       width={44}
                       height={44}
-                      unoptimized
+                      unoptimized={shouldUnoptimizeImage(post.authorAvatar)}
                       className="h-11 w-11 rounded-full object-cover ring-1 ring-zinc-200 transition hover:opacity-90"
                     />
                   </Link>
@@ -1159,7 +1160,7 @@ export function PostThreadExperience() {
                 alt={currentUser.firstName}
                 width={36}
                 height={36}
-                unoptimized
+                unoptimized={shouldUnoptimizeImage(currentUser.avatarUrl)}
                 className="mt-0.5 h-9 w-9 shrink-0 rounded-full object-cover ring-1 ring-zinc-200"
               />
               <div className="min-w-0 flex-1 space-y-2">

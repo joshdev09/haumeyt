@@ -1,214 +1,512 @@
 "use client";
 
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
   type ChangeEvent,
-  type KeyboardEvent,
+  type ClipboardEvent as ReactClipboardEvent,
+  type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
+import { createPortal } from "react-dom";
 import Image from "next/image";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
   ArrowLeft,
-  Camera,
+  ArrowUpRight,
   Check,
-  Clock,
   Download,
-  ExternalLink,
-  FileSpreadsheet,
   FileText,
-  Film,
-  Image as ImageIcon,
-  Mail,
-  MapPin,
-  MessageCircle,
+  Heart,
+  ImagePlus,
+  Loader2,
   Mic,
-  MicOff,
   Paperclip,
   Pause,
-  Phone,
-  PhoneOff,
   Play,
-  Share2,
+  Reply,
+  Send,
   ShieldCheck,
+  Smile,
+  SmilePlus,
+  Square,
   SquarePen,
-  UserCheck,
-  Video,
-  VideoOff,
-  Volume2,
-  VolumeX,
+  Trash2,
   X,
 } from "lucide-react";
+import MessageEmojiPicker from "@/components/MessageEmojiPicker";
 import { SearchInputWithDissolve } from "@/components/SearchInputWithDissolve";
-import { DEMO_USER_PROFILE, SEED_CHAT_THREADS } from "@/lib/db";
+import { SkeletonBlock, SkeletonReveal } from "@/components/SkeletonReveal";
+import VoiceMessageBubble from "@/components/VoiceMessageBubble";
+import { DEMO_USER_PROFILE } from "@/lib/db";
 import {
-  buildEmailShareHref,
-  buildMessengerShareHref,
+  compressImageForUpload,
+  formatBytes,
+  shouldUnoptimizeImage,
+  uploadFileToSignedUrl,
+} from "@/lib/mediaUtils";
+import {
   cn,
   getStoredProfile,
   playAsmrSfx,
+  profileHrefFromHandle,
   subscribeStoredProfile,
 } from "@/lib/utils";
-import { SessionShareModal } from "@/components/SessionShareModal";
 import type {
+  CampusNoteItem,
+  CampusNoteTheme,
   ChatAttachment,
   ChatMessage,
+  ChatMessageReaction,
+  ChatMessageReplyPreview,
   ChatThread,
   HauCollege,
-  SessionDetailsCard,
+  MessagingConnection,
+  MessagingInboxPayload,
+  SendMessageAttachmentInput,
+  UploadableChatAttachmentType,
 } from "@/types";
 
-type CallKind = "voice" | "video";
-type CallPhase = "calling" | "connected";
-
-interface ActiveCallState {
-  kind: CallKind;
-  participantName: string;
-  participantHandle: string;
-  participantCollege: HauCollege;
-  participantAvatar: string;
+interface NoteThemeStyle {
+  id: CampusNoteTheme;
+  label: string;
+  bubble: string;
+  dot: string;
+  swatch: string;
+  check: string;
 }
 
-interface SampleDocOption {
-  id: string;
-  ext: ".docx" | ".pdf" | ".xlsx";
-  name: string;
-  sizeLabel: string;
-  mimeLabel: string;
-  previewSummary: string;
-}
-
-const SAMPLE_DOCS: SampleDocOption[] = [
+const NOTE_THEMES: NoteThemeStyle[] = [
   {
-    id: "sample-docx",
-    ext: ".docx",
-    name: "HAU_GroupProject_Outline.docx",
-    sizeLabel: "612 KB",
-    mimeLabel: "Word Document",
-    previewSummary:
-      "Section I: Problem Statement • Section II: HAU Campus Scope • Section III: Timeline & Deliverables.",
+    id: "classic",
+    label: "Classic White",
+    bubble:
+      "bg-white text-zinc-950 ring-1 ring-black/[0.06] shadow-[0_4px_14px_rgba(15,15,19,0.12),0_1px_3px_rgba(15,15,19,0.08)]",
+    dot: "bg-white shadow-[0_2px_6px_rgba(15,15,19,0.14)]",
+    swatch: "border-zinc-500 bg-white",
+    check: "text-zinc-950",
   },
   {
-    id: "sample-pdf",
-    ext: ".pdf",
-    name: "Midterm_StudyGuide_2026.pdf",
-    sizeLabel: "1.8 MB",
-    mimeLabel: "PDF Document",
-    previewSummary:
-      "Condensed 14-page lecture notes with practice problems, key formulas, and exam room reminders.",
+    id: "maroon",
+    label: "HAU Maroon",
+    bubble:
+      "bg-[#7B1113] text-white shadow-[0_6px_16px_rgba(123,17,19,0.32)]",
+    dot: "bg-[#7B1113] shadow-[0_2px_6px_rgba(123,17,19,0.3)]",
+    swatch: "border-[#5E0D0F] bg-[#7B1113]",
+    check: "text-white",
   },
   {
-    id: "sample-xlsx",
-    ext: ".xlsx",
-    name: "Org_Budget_Tracker.xlsx",
-    sizeLabel: "420 KB",
-    mimeLabel: "Excel Spreadsheet",
-    previewSummary:
-      "Sheet 1: Booth Materials • Sheet 2: Sponsorship Breakdown • Net Balance: PHP 12,450.00.",
+    id: "obsidian",
+    label: "Midnight Black",
+    bubble: "bg-zinc-950 text-white shadow-[0_6px_16px_rgba(15,15,19,0.28)]",
+    dot: "bg-zinc-950 shadow-[0_2px_6px_rgba(15,15,19,0.25)]",
+    swatch: "border-zinc-800 bg-zinc-950",
+    check: "text-white",
+  },
+  {
+    id: "emerald",
+    label: "Emerald Green",
+    bubble: "bg-emerald-800 text-white shadow-[0_6px_16px_rgba(6,95,70,0.28)]",
+    dot: "bg-emerald-800 shadow-[0_2px_6px_rgba(6,95,70,0.25)]",
+    swatch: "border-emerald-900 bg-emerald-800",
+    check: "text-white",
+  },
+  {
+    id: "ocean",
+    label: "Ocean Blue",
+    bubble: "bg-sky-800 text-white shadow-[0_6px_16px_rgba(7,89,133,0.28)]",
+    dot: "bg-sky-800 shadow-[0_2px_6px_rgba(7,89,133,0.25)]",
+    swatch: "border-sky-900 bg-sky-800",
+    check: "text-white",
+  },
+  {
+    id: "violet",
+    label: "Royal Violet",
+    bubble: "bg-violet-800 text-white shadow-[0_6px_16px_rgba(91,33,182,0.28)]",
+    dot: "bg-violet-800 shadow-[0_2px_6px_rgba(91,33,182,0.25)]",
+    swatch: "border-violet-900 bg-violet-800",
+    check: "text-white",
+  },
+  {
+    id: "sunset",
+    label: "Sunset Gradient",
+    bubble:
+      "bg-gradient-to-br from-rose-700 to-amber-700 text-white shadow-[0_6px_16px_rgba(190,18,60,0.28)]",
+    dot: "bg-rose-700 shadow-[0_2px_6px_rgba(190,18,60,0.25)]",
+    swatch: "border-rose-800 bg-gradient-to-br from-rose-700 to-amber-700",
+    check: "text-white",
+  },
+  {
+    id: "gold",
+    label: "HAU Gold",
+    bubble:
+      "bg-[#F4C430] text-zinc-950 shadow-[0_6px_16px_rgba(180,131,0,0.28)]",
+    dot: "bg-[#F4C430] shadow-[0_2px_6px_rgba(180,131,0,0.25)]",
+    swatch: "border-[#9C7000] bg-[#F4C430]",
+    check: "text-zinc-950",
   },
 ];
 
-function createCampusSnapDataUrl(title: string, subtitle: string, startColor: string, endColor: string): string {
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="720" height="480" viewBox="0 0 720 480">
-    <defs>
-      <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0%" stop-color="${startColor}" />
-        <stop offset="100%" stop-color="${endColor}" />
-      </linearGradient>
-    </defs>
-    <rect width="720" height="480" rx="24" fill="url(#g)" />
-    <circle cx="590" cy="110" r="95" fill="rgba(255,255,255,0.12)" />
-    <circle cx="130" cy="390" r="120" fill="rgba(255,255,255,0.08)" />
-    <rect x="36" y="36" width="164" height="34" rx="17" fill="rgba(15,15,19,0.45)" />
-    <text x="54" y="58" fill="#ffffff" font-family="sans-serif" font-size="14" font-weight="700">HAU CAMPUS SNAP</text>
-    <text x="40" y="388" fill="#ffffff" font-family="sans-serif" font-size="30" font-weight="700">${title}</text>
-    <text x="40" y="424" fill="rgba(255,255,255,0.86)" font-family="sans-serif" font-size="18">${subtitle}</text>
-  </svg>`;
-  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
-}
+const NOTE_THEME_MAP: Record<CampusNoteTheme, NoteThemeStyle> =
+  NOTE_THEMES.reduce(
+    (acc, theme) => {
+      acc[theme.id] = theme;
+      return acc;
+    },
+    {} as Record<CampusNoteTheme, NoteThemeStyle>
+  );
 
-function formatDuration(seconds: number): string {
-  const mins = Math.floor(seconds / 60);
-  const secs = seconds % 60;
-  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
-}
+type InboxFilter = "all" | "unread";
 
-function formatFileSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function triggerSampleDocDownload(attachment: ChatAttachment) {
-  const content = [
-    `HAUmeyt Shared File: ${attachment.name}`,
-    `Type: ${attachment.mimeLabel ?? "Document"}`,
-    `Size: ${attachment.sizeLabel ?? "N/A"}`,
-    "",
-    "Verified HAU Student File Transfer | Holy Angel University.",
-  ].join("\n");
-  const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = attachment.name;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-interface SimulatedVideoCardProps {
+interface ActiveParticipant {
+  email: string;
   name: string;
-  sizeLabel?: string;
+  handle: string;
+  college: HauCollege;
+  avatarUrl: string;
+  isFollowing?: boolean;
+  followsYou?: boolean;
 }
 
-function SimulatedVideoCard({ name, sizeLabel }: SimulatedVideoCardProps) {
-  const [playing, setPlaying] = useState(false);
+const ACTIVE_CHAT_POLL_MS = 12_000;
+const IDLE_INBOX_POLL_MS = 30_000;
+const QUICK_REACTIONS = ["❤️", "😂", "😮", "😢", "😡", "👍"] as const;
+const MAX_VOICE_SECONDS = 120;
+const RECORDING_BAR_COUNT = 18;
+const FALLBACK_DATA_URL_MAX_BYTES = 2 * 1024 * 1024;
 
+const CHAT_IMAGE_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/webp",
+  "image/gif",
+]);
+const CHAT_VIDEO_TYPES = new Set([
+  "video/mp4",
+  "video/x-m4v",
+  "video/webm",
+  "video/quicktime",
+]);
+const CHAT_AUDIO_TYPES = new Set([
+  "audio/webm",
+  "audio/mp4",
+  "audio/x-m4a",
+  "audio/mpeg",
+  "audio/ogg",
+  "audio/wav",
+  "audio/aac",
+]);
+const CHAT_DOCUMENT_TYPES = new Set([
+  "application/pdf",
+  "application/msword",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  "text/plain",
+]);
+const CHAT_EXT_TO_MIME: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  gif: "image/gif",
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  webm: "video/webm",
+  mov: "video/quicktime",
+  pdf: "application/pdf",
+  doc: "application/msword",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  txt: "text/plain",
+};
+
+interface StagedChatAttachment {
+  file: File;
+  type: UploadableChatAttachmentType;
+  mimeType: string;
+  name: string;
+  sizeLabel: string;
+  previewUrl: string | null;
+}
+
+interface VoicePreviewState {
+  blob: Blob;
+  url: string;
+  mimeType: string;
+  durationSec: number;
+}
+
+function formatDurationLabel(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
+  const total = Math.floor(seconds);
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${mins}:${secs.toString().padStart(2, "0")}`;
+}
+
+function previewLabelForAttachment(
+  att?: SendMessageAttachmentInput | ChatAttachment | null
+): string {
+  if (!att) return "Message";
+  if (att.type === "image") return "Sent a photo";
+  if (att.type === "video") return "Sent a video";
+  if (att.type === "audio") return "Sent a voice message";
+  if (att.type === "document") return `Sent a file: ${att.name}`;
+  return "Shared a HAUmeyt post";
+}
+
+function resolveChatFileInfo(
+  file: File
+):
+  | { ok: true; type: UploadableChatAttachmentType; mimeType: string }
+  | { ok: false; error: string } {
+  const baseMime = file.type.split(";")[0]?.trim().toLowerCase() ?? "";
+  let mimeType =
+    baseMime === "image/jpg"
+      ? "image/jpeg"
+      : baseMime === "video/x-m4v"
+        ? "video/mp4"
+        : baseMime;
+
+  if (
+    !CHAT_IMAGE_TYPES.has(mimeType) &&
+    !CHAT_VIDEO_TYPES.has(mimeType) &&
+    !CHAT_AUDIO_TYPES.has(mimeType) &&
+    !CHAT_DOCUMENT_TYPES.has(mimeType)
+  ) {
+    const ext = file.name.split(".").pop()?.trim().toLowerCase() ?? "";
+    const inferred = CHAT_EXT_TO_MIME[ext];
+    if (!inferred) {
+      return {
+        ok: false,
+        error:
+          "Unsupported file. Send a photo, video, PDF, DOC/DOCX, PPTX, XLSX, or TXT file.",
+      };
+    }
+    mimeType = inferred;
+  }
+
+  if (CHAT_IMAGE_TYPES.has(mimeType)) {
+    if (file.size > 10 * 1024 * 1024) {
+      return { ok: false, error: "Photos must be 10 MB or smaller." };
+    }
+    return { ok: true, type: "image", mimeType };
+  }
+  if (CHAT_VIDEO_TYPES.has(mimeType)) {
+    if (file.size > 25 * 1024 * 1024) {
+      return { ok: false, error: "Videos must be 25 MB or smaller." };
+    }
+    return { ok: true, type: "video", mimeType };
+  }
+  if (CHAT_AUDIO_TYPES.has(mimeType)) {
+    if (file.size > 10 * 1024 * 1024) {
+      return { ok: false, error: "Voice messages must be 10 MB or smaller." };
+    }
+    return { ok: true, type: "audio", mimeType };
+  }
+  if (file.size > 15 * 1024 * 1024) {
+    return { ok: false, error: "Documents must be 15 MB or smaller." };
+  }
+  return { ok: true, type: "document", mimeType };
+}
+
+function isJumboEmojiMessage(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > 32) return false;
+  if (/[\p{L}\p{N}]/u.test(trimmed)) return false;
+
+  const withoutSpaces = trimmed.replace(/\s+/g, "");
+  if (!withoutSpaces) return false;
+
+  let graphemes: string[];
+  if (typeof Intl !== "undefined" && "Segmenter" in Intl) {
+    const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+    graphemes = Array.from(segmenter.segment(withoutSpaces), (s) => s.segment);
+  } else {
+    graphemes = Array.from(withoutSpaces);
+  }
+
+  if (graphemes.length === 0 || graphemes.length > 3) return false;
+  return graphemes.every((g) => /\p{Extended_Pictographic}/u.test(g));
+}
+
+function pickRecordingMimeType(): string {
+  if (typeof MediaRecorder === "undefined") return "";
+  const candidates = [
+    "audio/webm;codecs=opus",
+    "audio/webm",
+    "audio/mp4",
+    "audio/ogg;codecs=opus",
+    "audio/ogg",
+  ];
+  for (const mime of candidates) {
+    try {
+      if (MediaRecorder.isTypeSupported(mime)) return mime;
+    } catch {
+      // continue checking next codec
+    }
+  }
+  return "";
+}
+
+function fileToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") resolve(reader.result);
+      else reject(new Error("Could not read file data."));
+    };
+    reader.onerror = () => reject(new Error("Could not read file data."));
+    reader.readAsDataURL(file);
+  });
+}
+
+function audioExtensionFromMime(baseMime: string): string {
+  if (baseMime === "audio/mp4" || baseMime === "audio/x-m4a") return "m4a";
+  if (baseMime === "audio/ogg") return "ogg";
+  if (baseMime === "audio/wav") return "wav";
+  if (baseMime === "audio/mpeg") return "mp3";
+  if (baseMime === "audio/aac") return "aac";
+  return "webm";
+}
+
+function EmptyChatsSvg({ className }: { className?: string }) {
   return (
-    <div className="overflow-hidden rounded-2xl border border-zinc-200/80 bg-zinc-950 text-white shadow-sm">
-      <div className="relative flex h-44 w-full flex-col justify-between bg-gradient-to-br from-[#7B1113] via-amber-800 to-zinc-900 p-3.5">
-        <div className="flex items-center justify-between">
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-black/45 px-2.5 py-1 text-[11px] font-medium backdrop-blur-sm">
-            <Film className="h-3.5 w-3.5 text-amber-300" strokeWidth={1.5} />
-            Campus Clip
-          </span>
-          <span className="rounded-full bg-black/45 px-2.5 py-0.5 text-xs font-medium tabular-nums text-zinc-100">
-            0:14 · {sizeLabel ?? "4.2 MB"}
-          </span>
-        </div>
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      fill="currentColor"
+      aria-label="chat bubble cross"
+      viewBox="0 0 163 146"
+      className={className}
+    >
+      <path d="M59.3 8c-29 4-44.2 16.2-50 39.7-2.2 9.2-2.2 29.4.1 38.7 2.2 9.2 7.1 18 12.3 22.5 4.9 4 4.9 3 1.1 18.3-1.9 7.2-2 8.9-.9 10.2 3.2 3.9 11.1.8 25.4-9.9l6.1-4.6 7.5.8c4.2.4 15.9.7 26.1.7 27.7-.2 44.1-4.2 54-13.1 10.4-9.4 14.3-20.9 14.3-42.8 0-9.7-.5-16.1-1.7-21a55 55 0 0 0-13.1-25.4A62 62 0 0 0 114 9.4C105.2 7.6 68.9 6.7 59.3 8m54.1 7.4c25.4 5.8 35.9 21.2 35.9 52.6-.1 34.6-10.9 46.4-46.2 49.9a195 195 0 0 1-40.4 0c-10.4-1.1-11-1.1-13.5.9a161 161 0 0 1-19.4 13.1l-2.4.9 1.7-6.7c.9-3.6 1.9-8.7 2.2-11.3.6-4.6.6-4.6-5.7-11A28 28 0 0 1 17.2 91a80 80 0 0 1-1.6-42.8q6.5-29 43.6-34.2c9.9-1.4 46.1-.4 54.2 1.4"></path>
+      <path d="M57.3 43.7c-2.8 1.1-.9 4.3 8.2 13.3l9.5 9.5-9.5 9.5c-9.5 9.5-11 12.2-7.8 13.4 1.2.5 4.3-1.9 11.5-9.1l9.8-9.7 9.9 9.7c7 6.9 10.3 9.5 11.5 9.1 3.2-1.2 1.5-4.1-7.9-13.4L83 66.5l9.5-9.5c9.4-9.4 11-12.2 7.9-13.4-1.2-.4-4.5 2.2-11.5 9.1L79 62.4l-9.9-9.7a149 149 0 0 0-10.2-9.6z"></path>
+    </svg>
+  );
+}
 
-        <button
-          type="button"
-          onClick={() => {
-            playAsmrSfx("tap");
-            setPlaying((prev) => !prev);
-          }}
-          aria-label={playing ? "Pause campus video clip" : "Play campus video clip"}
-          className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-white/95 text-zinc-950 shadow-lg transition hover:scale-105 active:scale-95"
-        >
-          {playing ? (
-            <Pause className="h-5 w-5" strokeWidth={1.5} />
-          ) : (
-            <Play className="ml-0.5 h-5 w-5" strokeWidth={1.5} />
+function NoteCloudBubble({
+  text,
+  theme,
+  size,
+  isPlaceholder = false,
+}: {
+  text: string;
+  theme: NoteThemeStyle;
+  size: "tray" | "preview";
+  isPlaceholder?: boolean;
+}) {
+  const isTray = size === "tray";
+  return (
+    <span className="relative inline-flex max-w-full flex-col items-center">
+      <span
+        className={cn(
+          "relative z-10 text-center font-medium tracking-[-0.01em] transition-all duration-200",
+          isTray
+            ? "min-w-[54px] max-w-[96px] rounded-[18px] px-2.5 py-1.5 text-[11px] leading-[1.25]"
+            : "min-w-[84px] max-w-[228px] rounded-[22px] px-4 py-2.5 text-sm leading-snug",
+          theme.bubble,
+          isPlaceholder && theme.id === "classic" && "text-zinc-600"
+        )}
+      >
+        <span
+          className={cn(
+            "break-words",
+            isTray ? "line-clamp-2" : "line-clamp-3"
           )}
-        </button>
+        >
+          {text}
+        </span>
+      </span>
+      <span
+        aria-hidden="true"
+        className={cn(
+          "pointer-events-none absolute z-20 rounded-full transition-colors duration-200",
+          isTray
+            ? "-bottom-1 left-3 h-2.5 w-2.5"
+            : "-bottom-1.5 left-4 h-3.5 w-3.5",
+          theme.dot
+        )}
+      />
+      <span
+        aria-hidden="true"
+        className={cn(
+          "pointer-events-none absolute z-20 rounded-full transition-colors duration-200",
+          isTray
+            ? "-bottom-2.5 left-5 h-1.5 w-1.5"
+            : "-bottom-3.5 left-7 h-2 w-2",
+          theme.dot
+        )}
+      />
+    </span>
+  );
+}
 
-        <div className="space-y-1.5">
-          <p className="truncate text-xs font-semibold text-white">{name}</p>
-          <div className="h-1 w-full overflow-hidden rounded-full bg-white/20">
-            <motion.div
-              animate={{ width: playing ? "100%" : "22%" }}
-              transition={{ duration: playing ? 5 : 0.3, ease: "linear" }}
-              className="h-full rounded-full bg-amber-300"
-            />
+function relationLabel(conn: {
+  isFollowing?: boolean;
+  followsYou?: boolean;
+}): string | null {
+  if (conn.isFollowing && conn.followsYou) return "Mutual";
+  if (conn.isFollowing) return "Following";
+  if (conn.followsYou) return "Follows you";
+  return null;
+}
+
+function connectionToParticipant(conn: MessagingConnection): ActiveParticipant {
+  return {
+    email: conn.email,
+    name: `${conn.firstName} ${conn.lastName}`.trim(),
+    handle: conn.handle,
+    college: conn.college,
+    avatarUrl: conn.avatarUrl,
+    isFollowing: conn.isFollowing,
+    followsYou: conn.followsYou,
+  };
+}
+
+function threadToParticipant(thread: ChatThread): ActiveParticipant {
+  return {
+    email:
+      thread.participantEmail ??
+      `${thread.participantHandle.replace(/^@+/, "")}@student.hau.edu.ph`.toLowerCase(),
+    name: thread.participantName,
+    handle: thread.participantHandle,
+    college: thread.participantCollege,
+    avatarUrl: thread.participantAvatar,
+  };
+}
+
+function InboxSkeleton() {
+  return (
+    <div className="space-y-4 px-4 py-2">
+      <div className="flex items-start gap-4 pt-1 pb-2">
+        {[0, 1, 2, 3].map((idx) => (
+          <div key={idx} className="flex w-[70px] shrink-0 flex-col items-center gap-1.5">
+            <SkeletonBlock className="h-5 w-14 rounded-full" />
+            <SkeletonBlock className="h-14 w-14 rounded-full" />
+            <SkeletonBlock className="h-3 w-12 rounded-full" />
           </div>
-        </div>
+        ))}
+      </div>
+      <div className="space-y-2">
+        {[0, 1, 2, 3].map((idx) => (
+          <div key={idx} className="flex items-center gap-3 py-2">
+            <SkeletonBlock className="h-13 w-13 shrink-0 rounded-full" />
+            <div className="min-w-0 flex-1 space-y-2">
+              <SkeletonBlock className="h-3.5 w-32 rounded-full" />
+              <SkeletonBlock className="h-3 w-48 max-w-full rounded-full" />
+            </div>
+          </div>
+        ))}
       </div>
     </div>
   );
@@ -216,6 +514,9 @@ function SimulatedVideoCard({ name, sizeLabel }: SimulatedVideoCardProps) {
 
 export function MessagesExperience() {
   const prefersReducedMotion = useReducedMotion();
+  const searchParams = useSearchParams();
+  const toHandle = searchParams.get("to")?.trim() || null;
+
   const storedProfile = useSyncExternalStore(
     subscribeStoredProfile,
     getStoredProfile,
@@ -223,393 +524,1381 @@ export function MessagesExperience() {
   );
   const currentUser = storedProfile ?? DEMO_USER_PROFILE;
 
-  const [threads, setThreads] = useState<ChatThread[]>(() => SEED_CHAT_THREADS);
-  const [activeThreadId, setActiveThreadId] = useState<string>(
-    () => SEED_CHAT_THREADS[0]?.id ?? "chat-1"
-  );
+  const [threads, setThreads] = useState<ChatThread[]>([]);
+  const [connections, setConnections] = useState<MessagingConnection[]>([]);
+  const [notes, setNotes] = useState<CampusNoteItem[]>([]);
+  const [myNote, setMyNote] = useState("");
+  const [myNoteTheme, setMyNoteTheme] = useState<CampusNoteTheme>("classic");
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [selectedParticipant, setSelectedParticipant] =
+    useState<ActiveParticipant | null>(null);
   const [mobileView, setMobileView] = useState<"list" | "chat">("list");
   const [searchQuery, setSearchQuery] = useState("");
-  const [inboxFilter, setInboxFilter] = useState<"all" | "unread">("all");
-  const [draftText, setDraftText] = useState("");
+  const [inboxFilter, setInboxFilter] = useState<InboxFilter>("all");
 
-  const [myNote, setMyNote] = useState("");
+  const [draftText, setDraftText] = useState("");
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [liveAnnouncement, setLiveAnnouncement] = useState("");
+
+  // Media, emoji, and voice message state
+  const [stagedAttachment, setStagedAttachment] =
+    useState<StagedChatAttachment | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [emojiOpen, setEmojiOpen] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<{
+    url: string;
+    name: string;
+  } | null>(null);
+  const [replyingTo, setReplyingTo] = useState<ChatMessageReplyPreview | null>(
+    null
+  );
+  const [openReactionMenuId, setOpenReactionMenuId] = useState<string | null>(
+    null
+  );
+  const [highlightedMessageId, setHighlightedMessageId] = useState<
+    string | null
+  >(null);
+  const messageRowRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const highlightTimerRef = useRef<number | null>(null);
+
+  const [voiceState, setVoiceState] = useState<"idle" | "recording" | "preview">(
+    "idle"
+  );
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [waveformLevels, setWaveformLevels] = useState<number[]>(() =>
+    Array.from({ length: RECORDING_BAR_COUNT }, () => 18)
+  );
+  const [voicePreview, setVoicePreview] = useState<VoicePreviewState | null>(
+    null
+  );
+  const [isPreviewPlaying, setIsPreviewPlaying] = useState(false);
+
+  // Note modals
   const [noteModalOpen, setNoteModalOpen] = useState(false);
   const [noteDraft, setNoteDraft] = useState("");
-
-  const [attachDrawerOpen, setAttachDrawerOpen] = useState(false);
-  const [shareModalOpen, setShareModalOpen] = useState(false);
-  const [previewDoc, setPreviewDoc] = useState<ChatAttachment | null>(null);
-  const [previewImage, setPreviewImage] = useState<ChatAttachment | null>(null);
-
-  const [activeCall, setActiveCall] = useState<ActiveCallState | null>(null);
-  const [callPhase, setCallPhase] = useState<CallPhase>("calling");
-  const [callSeconds, setCallSeconds] = useState(0);
-  const [micMuted, setMicMuted] = useState(false);
-  const [cameraOff, setCameraOff] = useState(false);
-  const [speakerOn, setSpeakerOn] = useState(true);
+  const [noteThemeDraft, setNoteThemeDraft] =
+    useState<CampusNoteTheme>("classic");
+  const [savingNote, setSavingNote] = useState(false);
+  const [noteError, setNoteError] = useState<string | null>(null);
+  const [selectedNote, setSelectedNote] = useState<CampusNoteItem | null>(null);
+  const [noteReplyDraft, setNoteReplyDraft] = useState("");
+  const [sendingNoteReply, setSendingNoteReply] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const docInputRef = useRef<HTMLInputElement | null>(null);
+  const composerInputRef = useRef<HTMLInputElement | null>(null);
+  const emojiBtnRef = useRef<HTMLButtonElement | null>(null);
   const mediaInputRef = useRef<HTMLInputElement | null>(null);
+  const docInputRef = useRef<HTMLInputElement | null>(null);
   const messageEndRef = useRef<HTMLDivElement | null>(null);
-  const nextIdCounterRef = useRef(100);
-  const objectUrlsRef = useRef<string[]>([]);
+  const myNoteTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const noteModalRef = useRef<HTMLFormElement | null>(null);
+  const noteInputRef = useRef<HTMLInputElement | null>(null);
+  const viewNoteModalRef = useRef<HTMLDivElement | null>(null);
+  const viewNoteCloseRef = useRef<HTMLButtonElement | null>(null);
+  const viewNoteTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const appliedToHandleRef = useRef<string | null>(null);
+  const inFlightPollRef = useRef(false);
+  const tabRefs = useRef<Record<InboxFilter, HTMLButtonElement | null>>({
+    all: null,
+    unread: null,
+  });
 
-  useEffect(() => {
-    const urls = objectUrlsRef.current;
-    return () => {
-      urls.forEach((url) => URL.revokeObjectURL(url));
-    };
-  }, []);
+  // Voice recording refs
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const rafIdRef = useRef<number | null>(null);
+  const recordTimerRef = useRef<number | null>(null);
+  const recordStartMsRef = useRef<number>(0);
+  const pendingVoiceActionRef = useRef<"preview" | "send" | "cancel">("preview");
+  const voiceParticipantRef = useRef<ActiveParticipant | null>(null);
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const stagedPreviewUrlRef = useRef<string | null>(null);
+  const voicePreviewUrlRef = useRef<string | null>(null);
 
-  useEffect(() => {
-    let cancelled = false;
-
-    async function hydrateSharedThreads() {
-      try {
-        const res = await fetch("/api/messages/share-post", {
-          cache: "no-store",
-        });
-        const data = (await res.json()) as {
-          ok?: boolean;
-          threads?: ChatThread[];
-        };
-        if (cancelled || !res.ok || !data.ok || !Array.isArray(data.threads)) {
-          return;
-        }
-        const incoming = data.threads;
-        if (incoming.length === 0) return;
-
-        setThreads((prev) => {
-          const merged = [...prev];
-          const indexByHandle = new Map<string, number>();
-          merged.forEach((t, idx) =>
-            indexByHandle.set(t.participantHandle.toLowerCase(), idx)
-          );
-
-          for (const srvThread of incoming) {
-            const matchIdx = indexByHandle.get(
-              srvThread.participantHandle.toLowerCase()
-            );
-            if (matchIdx !== undefined) {
-              const target = merged[matchIdx];
-              const existingIds = new Set(target.messages.map((m) => m.id));
-              const fresh = srvThread.messages.filter(
-                (m) => !existingIds.has(m.id)
-              );
-              if (fresh.length > 0) {
-                merged[matchIdx] = {
-                  ...target,
-                  messages: [...target.messages, ...fresh],
-                  lastMessagePreview: srvThread.lastMessagePreview,
-                  lastActive: srvThread.lastActive,
-                };
-              }
-            } else {
-              merged.unshift(srvThread);
-            }
-          }
-          return merged;
-        });
-      } catch {
-        // Keep existing threads if offline.
-      }
-    }
-
-    void hydrateSharedThreads();
-
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!activeCall) return;
-    const connectTimer = window.setTimeout(() => {
-      setCallPhase("connected");
-      playAsmrSfx("select");
-    }, 2000);
-
-    return () => {
-      window.clearTimeout(connectTimer);
-    };
-  }, [activeCall]);
-
-  useEffect(() => {
-    if (!activeCall || callPhase !== "connected") return;
-    const tick = window.setInterval(() => {
-      setCallSeconds((prev) => prev + 1);
-    }, 1000);
-
-    return () => {
-      window.clearInterval(tick);
-    };
-  }, [activeCall, callPhase]);
-
-  const activeThread = useMemo(
-    () => threads.find((t) => t.id === activeThreadId) ?? threads[0],
-    [threads, activeThreadId]
-  );
-
-  const filteredThreads = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return threads.filter((t) => {
-      if (inboxFilter === "unread" && t.unreadCount <= 0) return false;
-      if (!q) return true;
-      return (
-        t.participantName.toLowerCase().includes(q) ||
-        t.participantHandle.toLowerCase().includes(q) ||
-        t.participantCollege.toLowerCase().includes(q) ||
-        t.lastMessagePreview.toLowerCase().includes(q)
-      );
-    });
-  }, [inboxFilter, searchQuery, threads]);
-
-  const campusNotes = useMemo(() => {
-    const defaultNotes = [
-      "Debugging at GGN",
-      "Matcha run?",
-      "Hooping at 5PM",
-      "Library 3F",
-    ];
-    return threads.slice(0, 4).map((thread, idx) => ({
-      thread,
-      note: defaultNotes[idx] ?? "Active on campus",
-    }));
-  }, [threads]);
-
-  useEffect(() => {
-    if (!noteModalOpen) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setNoteModalOpen(false);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown as unknown as EventListener);
-    return () => {
-      window.removeEventListener(
-        "keydown",
-        onKeyDown as unknown as EventListener
-      );
-    };
-  }, [noteModalOpen]);
-
-  useEffect(() => {
-    messageEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [activeThread?.messages.length, activeThreadId]);
-
-  function getNextId(prefix: string): string {
-    nextIdCounterRef.current += 1;
-    return `${prefix}-${nextIdCounterRef.current}`;
-  }
-
-  function getCurrentTimeLabel(): string {
-    return new Date().toLocaleTimeString([], {
-      hour: "numeric",
-      minute: "2-digit",
-    });
-  }
-
-  function selectThread(threadId: string) {
-    playAsmrSfx("tap");
-    setActiveThreadId(threadId);
-    setMobileView("chat");
-    setAttachDrawerOpen(false);
-    setThreads((prev) =>
-      prev.map((t) => (t.id === threadId ? { ...t, unreadCount: 0 } : t))
-    );
-  }
-
-  function appendMessageToActiveThread(
-    text: string,
-    attachment?: ChatAttachment
-  ) {
-    if (!activeThread) return;
-    const trimmed = text.trim();
-    if (!trimmed && !attachment) return;
-
-    const newMessage: ChatMessage = {
-      id: getNextId("msg"),
-      senderId: "me",
-      text: trimmed,
-      sentAt: getCurrentTimeLabel(),
-      attachment,
-    };
-
-    const preview = attachment
-      ? attachment.type === "session-card"
-        ? "Shared Verified Session Details"
-        : attachment.name
-      : trimmed;
-
+  const markRead = useCallback(async (participantEmail: string) => {
     setThreads((prev) =>
       prev.map((thread) =>
-        thread.id === activeThread.id
-          ? {
-              ...thread,
-              lastMessagePreview: preview,
-              lastActive: "Just now",
-              unreadCount: 0,
-              messages: [...thread.messages, newMessage],
-            }
+        (thread.participantEmail ?? "").toLowerCase() ===
+        participantEmail.toLowerCase()
+          ? { ...thread, unreadCount: 0 }
           : thread
       )
     );
-  }
-
-  function handleSendText() {
-    if (!draftText.trim()) return;
-    playAsmrSfx("tap");
-    appendMessageToActiveThread(draftText);
-    setDraftText("");
-  }
-
-  function handleComposerKeyDown(e: KeyboardEvent<HTMLInputElement>) {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      handleSendText();
+    try {
+      await fetch("/api/messages", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ participantEmail }),
+      });
+    } catch {
+      // Quietly ignore read-receipt sync failure.
     }
-  }
+  }, []);
 
-  function handleDocumentUpload(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    playAsmrSfx("select");
-    const objectUrl = URL.createObjectURL(file);
-    objectUrlsRef.current.push(objectUrl);
+  const fetchInbox = useCallback(
+    async (options?: { initial?: boolean; targetHandle?: string | null }) => {
+      if (!options?.initial && inFlightPollRef.current) return;
+      inFlightPollRef.current = true;
+      try {
+        const qs = options?.targetHandle
+          ? `?to=${encodeURIComponent(options.targetHandle)}`
+          : "";
+        const res = await fetch(`/api/messages${qs}`, { cache: "no-store" });
+        const data = (await res.json()) as Partial<MessagingInboxPayload> & {
+          ok?: boolean;
+          targetConnection?: MessagingConnection | null;
+          error?: string;
+        };
 
-    const ext = file.name.split(".").pop()?.toUpperCase() ?? "DOC";
-    const attachment: ChatAttachment = {
-      id: getNextId("att-doc"),
-      type: "document",
-      name: file.name,
-      sizeLabel: formatFileSize(file.size),
-      mimeLabel: `${ext} Document`,
-      previewUrl: objectUrl,
+        if (!res.ok || !data.ok) {
+          if (options?.initial) {
+            setLoadError(data.error ?? "Unable to load messages.");
+          }
+          return;
+        }
+
+        const nextThreads = Array.isArray(data.threads) ? data.threads : [];
+        const nextConnections = Array.isArray(data.connections)
+          ? data.connections
+          : [];
+        const nextNotes = Array.isArray(data.notes) ? data.notes : [];
+
+        setThreads(nextThreads);
+        setConnections(nextConnections);
+        setNotes(nextNotes);
+        setMyNote(typeof data.myNote === "string" ? data.myNote : "");
+        setMyNoteTheme(
+          data.myNoteTheme && NOTE_THEME_MAP[data.myNoteTheme]
+            ? data.myNoteTheme
+            : "classic"
+        );
+        setLoadError(null);
+
+        if (
+          options?.targetHandle &&
+          appliedToHandleRef.current !== options.targetHandle
+        ) {
+          appliedToHandleRef.current = options.targetHandle;
+          if (data.targetConnection) {
+            setSelectedParticipant(connectionToParticipant(data.targetConnection));
+            setMobileView("chat");
+          }
+        }
+      } catch {
+        if (options?.initial) {
+          setLoadError("Could not connect to load messages.");
+        }
+      } finally {
+        inFlightPollRef.current = false;
+        if (options?.initial) {
+          setLoading(false);
+        }
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (!cancelled) {
+        void fetchInbox({ initial: true, targetHandle: toHandle });
+      }
+    });
+    return () => {
+      cancelled = true;
     };
+  }, [fetchInbox, toHandle]);
 
-    appendMessageToActiveThread(
-      draftText.trim() || `Shared ${file.name}`,
-      attachment
+  useEffect(() => {
+    const intervalMs = selectedParticipant
+      ? ACTIVE_CHAT_POLL_MS
+      : IDLE_INBOX_POLL_MS;
+    const onFocusOrVisible = () => {
+      if (document.hidden) return;
+      void fetchInbox();
+    };
+    const timer = window.setInterval(onFocusOrVisible, intervalMs);
+    window.addEventListener("focus", onFocusOrVisible);
+    document.addEventListener("visibilitychange", onFocusOrVisible);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", onFocusOrVisible);
+      document.removeEventListener("visibilitychange", onFocusOrVisible);
+    };
+  }, [fetchInbox, selectedParticipant]);
+
+  const activeThread = useMemo(() => {
+    if (!selectedParticipant) return null;
+    const email = selectedParticipant.email.toLowerCase();
+    return (
+      threads.find(
+        (t) =>
+          (t.participantEmail ?? "").toLowerCase() === email ||
+          t.participantHandle.replace(/^@+/, "").toLowerCase() ===
+            selectedParticipant.handle.replace(/^@+/, "").toLowerCase()
+      ) ?? null
     );
-    setDraftText("");
-    setAttachDrawerOpen(false);
-    e.target.value = "";
-  }
+  }, [selectedParticipant, threads]);
 
-  function handleSampleDocumentSend(sample: SampleDocOption) {
-    playAsmrSfx("select");
-    const attachment: ChatAttachment = {
-      id: getNextId("att-sample-doc"),
-      type: "document",
-      name: sample.name,
-      sizeLabel: sample.sizeLabel,
-      mimeLabel: sample.mimeLabel,
+  const activeMessages = useMemo(
+    () => activeThread?.messages ?? [],
+    [activeThread]
+  );
+
+  useEffect(() => {
+    if (!selectedParticipant) return;
+    messageEndRef.current?.scrollIntoView({
+      behavior: prefersReducedMotion ? "auto" : "smooth",
+      block: "end",
+    });
+  }, [activeMessages.length, prefersReducedMotion, selectedParticipant]);
+
+  // Focus trap for Your Note modal
+  useEffect(() => {
+    if (!noteModalOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const focusTimer = window.setTimeout(() => {
+      noteInputRef.current?.focus();
+    }, 30);
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setNoteModalOpen(false);
+        window.requestAnimationFrame(() => myNoteTriggerRef.current?.focus());
+        return;
+      }
+      if (event.key === "Tab" && noteModalRef.current) {
+        const focusable = Array.from(
+          noteModalRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        ).filter((el) => el.offsetParent !== null);
+        if (focusable.length === 0) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+        if (event.shiftKey && (active === first || !noteModalRef.current.contains(active))) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && (active === last || !noteModalRef.current.contains(active))) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
     };
-    appendMessageToActiveThread(`Here is ${sample.name}`, attachment);
-    setAttachDrawerOpen(false);
-  }
 
-  function handleMediaUpload(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    playAsmrSfx("select");
-    const objectUrl = URL.createObjectURL(file);
-    objectUrlsRef.current.push(objectUrl);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.clearTimeout(focusTimer);
+      window.removeEventListener("keydown", onKeyDown);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [noteModalOpen]);
 
-    const isVideo = file.type.startsWith("video/");
-    const attachment: ChatAttachment = {
-      id: getNextId("att-media"),
-      type: isVideo ? "video" : "image",
-      name: file.name,
-      sizeLabel: formatFileSize(file.size),
-      mimeLabel: isVideo ? "Video Clip" : "Campus Photo",
-      previewUrl: objectUrl,
+  // Focus trap for Viewing a classmate's Note
+  useEffect(() => {
+    if (!selectedNote) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const focusTimer = window.setTimeout(() => {
+      viewNoteCloseRef.current?.focus();
+    }, 30);
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setSelectedNote(null);
+        setNoteReplyDraft("");
+        window.requestAnimationFrame(() => viewNoteTriggerRef.current?.focus());
+        return;
+      }
+      if (event.key === "Tab" && viewNoteModalRef.current) {
+        const focusable = Array.from(
+          viewNoteModalRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), a[href], input:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        ).filter((el) => el.offsetParent !== null);
+        if (focusable.length === 0) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+        if (event.shiftKey && (active === first || !viewNoteModalRef.current.contains(active))) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && (active === last || !viewNoteModalRef.current.contains(active))) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
     };
 
-    appendMessageToActiveThread(
-      draftText.trim() || (isVideo ? "Sent a video clip" : "Sent a photo"),
-      attachment
-    );
-    setDraftText("");
-    setAttachDrawerOpen(false);
-    e.target.value = "";
-  }
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.clearTimeout(focusTimer);
+      window.removeEventListener("keydown", onKeyDown);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [selectedNote]);
 
-  function handleSampleMediaSend(kind: "image" | "video") {
-    playAsmrSfx("select");
-    if (kind === "image") {
-      const previewUrl = createCampusSnapDataUrl(
-        "GGN Atrium Study Spot",
-        "Verified Angelite Campus Snap • 4:45 PM",
-        "#7B1113",
-        "#D97706"
+  const normalizedQuery = searchQuery.trim().replace(/^@+/, "").toLowerCase();
+
+  const matchingConnections = useMemo(() => {
+    if (!normalizedQuery) return [];
+    return connections.filter((conn) => {
+      const full = `${conn.firstName} ${conn.lastName}`.toLowerCase();
+      const handleSlug = conn.handle.replace(/^@+/, "").toLowerCase();
+      return (
+        full.includes(normalizedQuery) ||
+        handleSlug.includes(normalizedQuery) ||
+        conn.college.toLowerCase().includes(normalizedQuery) ||
+        conn.course.toLowerCase().includes(normalizedQuery)
       );
-      const attachment: ChatAttachment = {
-        id: getNextId("att-snap"),
-        type: "image",
-        name: "HAU_GGN_Atrium_Snap.svg",
-        sizeLabel: "920 KB",
-        mimeLabel: "Campus Photo",
+    });
+  }, [connections, normalizedQuery]);
+
+  const filteredThreads = useMemo(() => {
+    return threads.filter((thread) => {
+      if (inboxFilter === "unread" && thread.unreadCount <= 0) return false;
+      if (!normalizedQuery) return true;
+      const handleSlug = thread.participantHandle.replace(/^@+/, "").toLowerCase();
+      return (
+        thread.participantName.toLowerCase().includes(normalizedQuery) ||
+        handleSlug.includes(normalizedQuery) ||
+        thread.participantCollege.toLowerCase().includes(normalizedQuery) ||
+        thread.lastMessagePreview.toLowerCase().includes(normalizedQuery)
+      );
+    });
+  }, [inboxFilter, normalizedQuery, threads]);
+
+  const totalUnread = useMemo(
+    () => threads.reduce((acc, t) => acc + (t.unreadCount > 0 ? 1 : 0), 0),
+    [threads]
+  );
+
+  const cleanupRecordingResources = useCallback(() => {
+    if (rafIdRef.current !== null) {
+      window.cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+    if (recordTimerRef.current !== null) {
+      window.clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+      mediaStreamRef.current = null;
+    }
+    if (audioContextRef.current) {
+      void audioContextRef.current.close().catch(() => undefined);
+      audioContextRef.current = null;
+    }
+    analyserRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    stagedPreviewUrlRef.current = stagedAttachment?.previewUrl ?? null;
+  }, [stagedAttachment]);
+
+  useEffect(() => {
+    voicePreviewUrlRef.current = voicePreview?.url ?? null;
+  }, [voicePreview]);
+
+  useEffect(() => {
+    return () => {
+      pendingVoiceActionRef.current = "cancel";
+      if (
+        mediaRecorderRef.current &&
+        mediaRecorderRef.current.state !== "inactive"
+      ) {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {
+          // ignore cleanup stop errors
+        }
+      }
+      cleanupRecordingResources();
+      if (stagedPreviewUrlRef.current) {
+        URL.revokeObjectURL(stagedPreviewUrlRef.current);
+      }
+      if (voicePreviewUrlRef.current) {
+        URL.revokeObjectURL(voicePreviewUrlRef.current);
+      }
+    };
+  }, [cleanupRecordingResources]);
+
+  // Auto-fade out error alerts after 4.5s
+  useEffect(() => {
+    if (!sendError) return;
+    const timer = window.setTimeout(() => {
+      setSendError(null);
+    }, 4500);
+    return () => window.clearTimeout(timer);
+  }, [sendError]);
+
+  useEffect(() => {
+    if (!noteError) return;
+    const timer = window.setTimeout(() => {
+      setNoteError(null);
+    }, 4500);
+    return () => window.clearTimeout(timer);
+  }, [noteError]);
+
+  // Lightbox Escape handler
+  useEffect(() => {
+    if (!lightboxImage) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setLightboxImage(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [lightboxImage]);
+
+  const clearStagedAttachment = useCallback(() => {
+    setStagedAttachment((prev) => {
+      if (prev?.previewUrl) {
+        URL.revokeObjectURL(prev.previewUrl);
+      }
+      return null;
+    });
+    setUploadProgress(null);
+  }, []);
+
+  const clearVoicePreview = useCallback(() => {
+    previewAudioRef.current?.pause();
+    setIsPreviewPlaying(false);
+    setVoicePreview((prev) => {
+      if (prev?.url) {
+        URL.revokeObjectURL(prev.url);
+      }
+      return null;
+    });
+    setVoiceState("idle");
+    setRecordingSeconds(0);
+    setWaveformLevels(Array.from({ length: RECORDING_BAR_COUNT }, () => 18));
+  }, []);
+
+  const cancelVoiceRecording = useCallback(() => {
+    pendingVoiceActionRef.current = "cancel";
+    const recorder = mediaRecorderRef.current;
+    if (recorder && recorder.state !== "inactive") {
+      try {
+        recorder.stop();
+      } catch {
+        // ignore stop error
+      }
+    }
+    cleanupRecordingResources();
+    audioChunksRef.current = [];
+    clearVoicePreview();
+  }, [cleanupRecordingResources, clearVoicePreview]);
+
+  // Close quick reaction toolbar on Escape or outside pointerdown
+  useEffect(() => {
+    if (!openReactionMenuId) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setOpenReactionMenuId(null);
+      }
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("[data-reaction-control='true']")) return;
+      setOpenReactionMenuId(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("pointerdown", onPointerDown);
+    };
+  }, [openReactionMenuId]);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
+
+  function openConversation(participant: ActiveParticipant, unreadCount = 0) {
+    playAsmrSfx("tap");
+    cancelVoiceRecording();
+    clearStagedAttachment();
+    setEmojiOpen(false);
+    setReplyingTo(null);
+    setOpenReactionMenuId(null);
+    setSelectedParticipant(participant);
+    setMobileView("chat");
+    setSendError(null);
+    if (unreadCount > 0) {
+      void markRead(participant.email);
+    }
+    window.setTimeout(() => {
+      composerInputRef.current?.focus();
+    }, 60);
+  }
+
+  function handleStartReply(msg: ChatMessage) {
+    if (!selectedParticipant || msg.id.startsWith("temp-")) return;
+    playAsmrSfx("tap");
+    const isMe = msg.senderId === "me";
+    const snippet =
+      msg.text.trim().slice(0, 120) ||
+      (msg.attachment?.type === "image"
+        ? "Photo"
+        : msg.attachment?.type === "video"
+          ? "Video"
+          : msg.attachment?.type === "audio"
+            ? "Voice message"
+            : msg.attachment?.type === "document"
+              ? `File: ${msg.attachment.name}`
+              : msg.attachment?.type === "shared-post"
+                ? "Shared post"
+                : "Message");
+    setReplyingTo({
+      messageId: msg.id,
+      senderName: isMe ? "You" : selectedParticipant.name,
+      isMe,
+      text: snippet,
+      attachmentType: msg.attachment?.type,
+    });
+    setOpenReactionMenuId(null);
+    composerInputRef.current?.focus();
+    setLiveAnnouncement(
+      `Replying to ${isMe ? "your own" : `${selectedParticipant.name}'s`} message.`
+    );
+  }
+
+  function handleJumpToMessage(messageId: string) {
+    const el = messageRowRefs.current[messageId];
+    if (!el) return;
+    el.scrollIntoView({
+      behavior: prefersReducedMotion ? "auto" : "smooth",
+      block: "center",
+    });
+    setHighlightedMessageId(messageId);
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedMessageId(null);
+    }, 1400);
+  }
+
+  const handleToggleReaction = useCallback(
+    async (messageId: string, emoji: string) => {
+      if (!selectedParticipant || messageId.startsWith("temp-")) return;
+      playAsmrSfx("tap");
+      setOpenReactionMenuId(null);
+      setSendError(null);
+
+      const targetEmail = selectedParticipant.email.toLowerCase();
+      const myEmail = currentUser.email.toLowerCase();
+      let previousReactions: ChatMessageReaction[] | undefined;
+
+      setThreads((prev) =>
+        prev.map((t) => {
+          if ((t.participantEmail ?? "").toLowerCase() !== targetEmail) return t;
+          return {
+            ...t,
+            messages: t.messages.map((m) => {
+              if (m.id !== messageId) return m;
+              previousReactions = m.reactions;
+              const existing = m.reactions ?? [];
+              const myExisting = existing.find((rx) => rx.isMe);
+              const withoutMe = existing.filter((rx) => !rx.isMe);
+              const nextReactions =
+                myExisting && myExisting.emoji === emoji
+                  ? withoutMe
+                  : [
+                      ...withoutMe,
+                      {
+                        emoji,
+                        userEmail: myEmail,
+                        userName: "You",
+                        isMe: true,
+                      },
+                    ];
+              return {
+                ...m,
+                reactions:
+                  nextReactions.length > 0 ? nextReactions : undefined,
+              };
+            }),
+          };
+        })
+      );
+
+      try {
+        const res = await fetch("/api/messages/react", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ messageId, emoji }),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          reactions?: ChatMessageReaction[];
+          error?: string;
+        };
+        if (!res.ok || !data.ok) {
+          throw new Error(data.error ?? "Could not save reaction.");
+        }
+        const authoritative = data.reactions ?? [];
+        setThreads((prev) =>
+          prev.map((t) =>
+            (t.participantEmail ?? "").toLowerCase() === targetEmail
+              ? {
+                  ...t,
+                  messages: t.messages.map((m) =>
+                    m.id === messageId
+                      ? {
+                          ...m,
+                          reactions:
+                            authoritative.length > 0
+                              ? authoritative
+                              : undefined,
+                        }
+                      : m
+                  ),
+                }
+              : t
+          )
+        );
+      } catch (err) {
+        setThreads((prev) =>
+          prev.map((t) =>
+            (t.participantEmail ?? "").toLowerCase() === targetEmail
+              ? {
+                  ...t,
+                  messages: t.messages.map((m) =>
+                    m.id === messageId
+                      ? { ...m, reactions: previousReactions }
+                      : m
+                  ),
+                }
+              : t
+          )
+        );
+        const msg =
+          err instanceof Error ? err.message : "Could not save reaction.";
+        setSendError(msg);
+        setLiveAnnouncement(msg);
+      }
+    },
+    [currentUser.email, selectedParticipant]
+  );
+
+  function handleTabKeyDown(
+    event: ReactKeyboardEvent<HTMLButtonElement>,
+    currentIndex: number
+  ) {
+    const order: InboxFilter[] = ["all", "unread"];
+    let nextIndex = currentIndex;
+    if (event.key === "ArrowRight") nextIndex = (currentIndex + 1) % order.length;
+    else if (event.key === "ArrowLeft")
+      nextIndex = (currentIndex - 1 + order.length) % order.length;
+    else if (event.key === "Home") nextIndex = 0;
+    else if (event.key === "End") nextIndex = order.length - 1;
+    else return;
+
+    event.preventDefault();
+    const next = order[nextIndex];
+    playAsmrSfx("tap");
+    setInboxFilter(next);
+    tabRefs.current[next]?.focus();
+    setLiveAnnouncement(
+      next === "all" ? "Showing all conversations." : "Showing unread conversations."
+    );
+  }
+
+  const persistMessage = useCallback(
+    async (
+      participant: ActiveParticipant,
+      rawBody: string,
+      attachment?: SendMessageAttachmentInput | null,
+      optimisticPreviewUrl?: string | null,
+      replyTarget?: ChatMessageReplyPreview | null
+    ): Promise<boolean> => {
+      const body = rawBody.trim();
+      if (!body && !attachment) return false;
+
+      const previewText = body || previewLabelForAttachment(attachment);
+      const optimisticId = `temp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const optimisticAttachment: ChatAttachment | undefined = attachment
+        ? {
+            id: `att-${optimisticId}`,
+            type: attachment.type,
+            name: attachment.name,
+            sizeLabel: attachment.sizeLabel,
+            previewUrl: optimisticPreviewUrl || attachment.url,
+            durationSec: attachment.durationSec,
+          }
+        : undefined;
+      const optimisticMessage: ChatMessage = {
+        id: optimisticId,
+        senderId: "me",
+        text: body,
+        sentAt: "Just now",
+        attachment: optimisticAttachment,
+        replyTo: replyTarget ?? undefined,
+      };
+
+      const targetEmail = participant.email.toLowerCase();
+
+      setThreads((prev) => {
+        const existingIdx = prev.findIndex(
+          (t) => (t.participantEmail ?? "").toLowerCase() === targetEmail
+        );
+        if (existingIdx >= 0) {
+          const updated: ChatThread = {
+            ...prev[existingIdx],
+            messages: [...prev[existingIdx].messages, optimisticMessage],
+            lastMessagePreview: previewText,
+            lastActive: "Just now",
+          };
+          return [updated, ...prev.filter((_, idx) => idx !== existingIdx)];
+        }
+        const created: ChatThread = {
+          id: `dm-${targetEmail}`,
+          participantEmail: targetEmail,
+          participantName: participant.name,
+          participantHandle: participant.handle,
+          participantCollege: participant.college,
+          participantAvatar: participant.avatarUrl,
+          online: false,
+          lastMessagePreview: previewText,
+          lastActive: "Just now",
+          unreadCount: 0,
+          messages: [optimisticMessage],
+        };
+        return [created, ...prev];
+      });
+
+      setSendError(null);
+      try {
+        const res = await fetch("/api/messages", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            recipientEmail: targetEmail,
+            body,
+            attachment: attachment ?? null,
+            replyToMessageId: replyTarget?.messageId ?? null,
+          }),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          message?: ChatMessage;
+          error?: string;
+        };
+        if (!res.ok || !data.ok || !data.message) {
+          throw new Error(data.error ?? "Unable to send message.");
+        }
+
+        const persisted = data.message;
+        setThreads((prev) =>
+          prev.map((t) =>
+            (t.participantEmail ?? "").toLowerCase() === targetEmail
+              ? {
+                  ...t,
+                  messages: t.messages.map((m) =>
+                    m.id === optimisticId ? persisted : m
+                  ),
+                }
+              : t
+          )
+        );
+        setLiveAnnouncement(`Message sent to ${participant.name}.`);
+        return true;
+      } catch (err) {
+        setThreads((prev) =>
+          prev
+            .map((t) => {
+              if ((t.participantEmail ?? "").toLowerCase() !== targetEmail) {
+                return t;
+              }
+              const remaining = t.messages.filter((m) => m.id !== optimisticId);
+              if (remaining.length === 0) return null;
+              const latest = remaining[remaining.length - 1];
+              return {
+                ...t,
+                messages: remaining,
+                lastMessagePreview:
+                  latest.text || previewLabelForAttachment(latest.attachment),
+              };
+            })
+            .filter((item): item is ChatThread => item !== null)
+        );
+        const message =
+          err instanceof Error ? err.message : "Could not send your message.";
+        setSendError(message);
+        setLiveAnnouncement(message);
+        return false;
+      }
+    },
+    []
+  );
+
+  const uploadChatAttachment = useCallback(
+    async (
+      file: File,
+      type: UploadableChatAttachmentType,
+      rawMimeType: string,
+      durationSec?: number
+    ): Promise<SendMessageAttachmentInput> => {
+      const baseMime = rawMimeType.split(";")[0]?.trim().toLowerCase() ?? "";
+      const preparedFile =
+        type === "image" ? await compressImageForUpload(file) : file;
+      const finalMime =
+        (preparedFile.type.split(";")[0]?.trim().toLowerCase() || baseMime) ===
+        "image/jpg"
+          ? "image/jpeg"
+          : preparedFile.type.split(";")[0]?.trim().toLowerCase() || baseMime;
+
+      setUploadProgress(8);
+      const signRes = await fetch("/api/messages/upload", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contentType: finalMime,
+          size: preparedFile.size,
+        }),
+      });
+      const signData = (await signRes.json()) as {
+        ok?: boolean;
+        signedUrl?: string;
+        publicUrl?: string;
+        attachmentType?: UploadableChatAttachmentType;
+        fallbackAllowed?: boolean;
+        error?: string;
+      };
+
+      if (signRes.status === 503 && signData.fallbackAllowed) {
+        if (preparedFile.size > FALLBACK_DATA_URL_MAX_BYTES) {
+          throw new Error(
+            "Local storage fallback supports files up to 2 MB. Configure Supabase Storage for larger uploads."
+          );
+        }
+        const dataUrl = await fileToDataUrl(preparedFile);
+        setUploadProgress(100);
+        return {
+          url: dataUrl,
+          type,
+          name: file.name || (type === "audio" ? "Voice message" : "Attachment"),
+          sizeLabel: formatBytes(preparedFile.size),
+          durationSec,
+        };
+      }
+
+      if (!signRes.ok || !signData.ok || !signData.signedUrl || !signData.publicUrl) {
+        throw new Error(signData.error ?? "Unable to prepare file upload.");
+      }
+
+      await uploadFileToSignedUrl(
+        signData.signedUrl,
+        preparedFile,
+        (pct) => setUploadProgress(Math.max(10, pct))
+      );
+
+      return {
+        url: signData.publicUrl,
+        type: signData.attachmentType ?? type,
+        name: file.name || (type === "audio" ? "Voice message" : "Attachment"),
+        sizeLabel: formatBytes(preparedFile.size),
+        durationSec,
+      };
+    },
+    []
+  );
+
+  function stageSelectedFile(file: File) {
+    const info = resolveChatFileInfo(file);
+    if (!info.ok) {
+      setSendError(info.error);
+      setLiveAnnouncement(info.error);
+      return;
+    }
+    setSendError(null);
+    setEmojiOpen(false);
+    cancelVoiceRecording();
+    setStagedAttachment((prev) => {
+      if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+      const previewUrl =
+        info.type === "image" || info.type === "video"
+          ? URL.createObjectURL(file)
+          : null;
+      return {
+        file,
+        type: info.type,
+        mimeType: info.mimeType,
+        name: file.name || "Attachment",
+        sizeLabel: formatBytes(file.size),
         previewUrl,
       };
-      appendMessageToActiveThread("Pulled up to GGN! Seats are open.", attachment);
-    } else {
-      const attachment: ChatAttachment = {
-        id: getNextId("att-clip"),
-        type: "video",
-        name: "Covered_Court_3x3_Highlight.mp4",
-        sizeLabel: "4.2 MB",
-        mimeLabel: "Campus Video",
-      };
-      appendMessageToActiveThread("Quick clip from Covered Court!", attachment);
+    });
+    setLiveAnnouncement(`Attached ${file.name}.`);
+    composerInputRef.current?.focus();
+  }
+
+  function handleFileInputChange(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    playAsmrSfx("tap");
+    stageSelectedFile(file);
+  }
+
+  function handleComposerPaste(event: ReactClipboardEvent<HTMLInputElement>) {
+    const items = event.clipboardData?.items;
+    if (!items) return;
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      if (item.kind === "file" && item.type.startsWith("image/")) {
+        const pasted = item.getAsFile();
+        if (pasted) {
+          event.preventDefault();
+          stageSelectedFile(pasted);
+          return;
+        }
+      }
     }
-    setAttachDrawerOpen(false);
   }
 
-  function handleSendSessionCard(card: SessionDetailsCard) {
-    playAsmrSfx("congrats");
-    const attachment: ChatAttachment = {
-      id: getNextId("att-session"),
-      type: "session-card",
-      name: "HAUmeyt Verified Session",
-      sessionCard: card,
-    };
-    appendMessageToActiveThread(
-      `Shared verified check-in at ${card.campusSpot} (${card.time})`,
-      attachment
-    );
-  }
-
-  function startCall(kind: CallKind) {
-    if (!activeThread) return;
-    playAsmrSfx("click");
-    setCallPhase("calling");
-    setCallSeconds(0);
-    setMicMuted(false);
-    setCameraOff(kind === "voice");
-    setSpeakerOn(true);
-    setActiveCall({
-      kind,
-      participantName: activeThread.participantName,
-      participantHandle: activeThread.participantHandle,
-      participantCollege: activeThread.participantCollege,
-      participantAvatar: activeThread.participantAvatar,
+  function handleEmojiSelect(emoji: string) {
+    playAsmrSfx("tap");
+    const input = composerInputRef.current;
+    if (!input) {
+      setDraftText((prev) => `${prev}${emoji}`);
+      return;
+    }
+    const start = input.selectionStart ?? draftText.length;
+    const end = input.selectionEnd ?? draftText.length;
+    const nextText = `${draftText.slice(0, start)}${emoji}${draftText.slice(end)}`;
+    if (nextText.length > 1000) return;
+    setDraftText(nextText);
+    const nextCursor = start + emoji.length;
+    window.requestAnimationFrame(() => {
+      input.focus();
+      input.setSelectionRange(nextCursor, nextCursor);
     });
   }
 
-  function endCall() {
-    playAsmrSfx("click");
-    setActiveCall(null);
-    setCallSeconds(0);
-    setCallPhase("calling");
+  async function handleQuickHeart() {
+    if (!selectedParticipant || sending) return;
+    setEmojiOpen(false);
+    setSending(true);
+    playAsmrSfx("tap");
+    await persistMessage(selectedParticipant, "❤️");
+    setSending(false);
+    composerInputRef.current?.focus();
   }
+
+  const uploadAndSendVoiceBlob = useCallback(
+    async (
+      participant: ActiveParticipant,
+      blob: Blob,
+      rawMimeType: string,
+      durationSec: number
+    ) => {
+      const baseMime =
+        rawMimeType.split(";")[0]?.trim().toLowerCase() || "audio/webm";
+      const ext = audioExtensionFromMime(baseMime);
+      const voiceFile = new File([blob], `voice-${Date.now()}.${ext}`, {
+        type: baseMime,
+        lastModified: Date.now(),
+      });
+      setSending(true);
+      setSendError(null);
+      try {
+        const uploaded = await uploadChatAttachment(
+          voiceFile,
+          "audio",
+          baseMime,
+          durationSec
+        );
+        const replyTarget = replyingTo;
+        setReplyingTo(null);
+        await persistMessage(participant, "", uploaded, null, replyTarget);
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : "Could not send voice message.";
+        setSendError(msg);
+        setLiveAnnouncement(msg);
+      } finally {
+        setUploadProgress(null);
+        setSending(false);
+      }
+    },
+    [persistMessage, replyingTo, uploadChatAttachment]
+  );
+
+  async function startVoiceRecording() {
+    if (!selectedParticipant || sending || voiceState === "recording") return;
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === "undefined"
+    ) {
+      const msg = "Voice recording is not supported in this browser.";
+      setSendError(msg);
+      setLiveAnnouncement(msg);
+      return;
+    }
+
+    setSendError(null);
+    setEmojiOpen(false);
+    clearStagedAttachment();
+    clearVoicePreview();
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+      voiceParticipantRef.current = selectedParticipant;
+      audioChunksRef.current = [];
+      pendingVoiceActionRef.current = "preview";
+
+      const chosenMime = pickRecordingMimeType();
+      const recorder = chosenMime
+        ? new MediaRecorder(stream, { mimeType: chosenMime })
+        : new MediaRecorder(stream);
+      mediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 0) {
+          audioChunksRef.current.push(event.data);
+        }
+      };
+
+      recorder.onstop = () => {
+        const action = pendingVoiceActionRef.current;
+        const durationSec = Math.max(
+          1,
+          Math.min(
+            MAX_VOICE_SECONDS,
+            Math.round((Date.now() - recordStartMsRef.current) / 1000)
+          )
+        );
+        const rawMime =
+          recorder.mimeType || chosenMime || "audio/webm";
+        const blob = new Blob(audioChunksRef.current, { type: rawMime });
+        audioChunksRef.current = [];
+        cleanupRecordingResources();
+
+        if (action === "cancel" || blob.size === 0) {
+          clearVoicePreview();
+          return;
+        }
+
+        if (action === "send" && voiceParticipantRef.current) {
+          const target = voiceParticipantRef.current;
+          setVoiceState("idle");
+          setRecordingSeconds(0);
+          void uploadAndSendVoiceBlob(target, blob, rawMime, durationSec);
+          return;
+        }
+
+        const previewUrl = URL.createObjectURL(blob);
+        setVoicePreview({
+          blob,
+          url: previewUrl,
+          mimeType: rawMime,
+          durationSec,
+        });
+        setVoiceState("preview");
+        setLiveAnnouncement("Voice message ready to send.");
+      };
+
+      // Live audio waveform via AudioContext + AnalyserNode
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext })
+          .webkitAudioContext;
+      if (AudioCtx) {
+        try {
+          const ctx = new AudioCtx();
+          const source = ctx.createMediaStreamSource(stream);
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 64;
+          source.connect(analyser);
+          audioContextRef.current = ctx;
+          analyserRef.current = analyser;
+          const bins = new Uint8Array(analyser.frequencyBinCount);
+          let lastSampleTime = 0;
+
+          const tickLevels = (now: number) => {
+            if (!analyserRef.current) return;
+            if (now - lastSampleTime >= 75) {
+              lastSampleTime = now;
+              analyserRef.current.getByteFrequencyData(bins);
+              const nextBars: number[] = [];
+              for (let i = 0; i < RECORDING_BAR_COUNT; i += 1) {
+                const idx = Math.floor((i / RECORDING_BAR_COUNT) * bins.length);
+                const level = bins[idx] ?? 0;
+                nextBars.push(Math.max(16, Math.min(96, Math.round((level / 255) * 96))));
+              }
+              setWaveformLevels(nextBars);
+            }
+            rafIdRef.current = window.requestAnimationFrame(tickLevels);
+          };
+          rafIdRef.current = window.requestAnimationFrame(tickLevels);
+        } catch {
+          // AudioContext optional; recording still proceeds
+        }
+      }
+
+      recordStartMsRef.current = Date.now();
+      setRecordingSeconds(0);
+      setVoiceState("recording");
+      playAsmrSfx("tap");
+      recorder.start(250);
+      setLiveAnnouncement("Recording voice message.");
+
+      recordTimerRef.current = window.setInterval(() => {
+        const elapsed = Math.floor(
+          (Date.now() - recordStartMsRef.current) / 1000
+        );
+        setRecordingSeconds(elapsed);
+        if (elapsed >= MAX_VOICE_SECONDS) {
+          pendingVoiceActionRef.current = "preview";
+          if (
+            mediaRecorderRef.current &&
+            mediaRecorderRef.current.state !== "inactive"
+          ) {
+            mediaRecorderRef.current.stop();
+          }
+        }
+      }, 250);
+    } catch {
+      cleanupRecordingResources();
+      const msg =
+        "Microphone access was denied. Allow microphone permission to send voice messages.";
+      setSendError(msg);
+      setLiveAnnouncement(msg);
+    }
+  }
+
+  function finishVoiceRecording(action: "preview" | "send") {
+    pendingVoiceActionRef.current = action;
+    const recorder = mediaRecorderRef.current;
+    if (recorder && recorder.state !== "inactive") {
+      try {
+        recorder.stop();
+      } catch {
+        cancelVoiceRecording();
+      }
+    }
+  }
+
+  async function handleSendVoicePreview() {
+    if (!selectedParticipant || !voicePreview || sending) return;
+    const snapshot = voicePreview;
+    clearVoicePreview();
+    await uploadAndSendVoiceBlob(
+      selectedParticipant,
+      snapshot.blob,
+      snapshot.mimeType,
+      snapshot.durationSec
+    );
+  }
+
+  async function toggleVoicePreviewPlay() {
+    const el = previewAudioRef.current;
+    if (!el) return;
+    if (!el.paused) {
+      el.pause();
+      setIsPreviewPlaying(false);
+      return;
+    }
+    try {
+      await el.play();
+      setIsPreviewPlaying(true);
+    } catch {
+      setIsPreviewPlaying(false);
+    }
+  }
+
+  async function handleSendSubmit(event: FormEvent) {
+    event.preventDefault();
+    if (!selectedParticipant || sending) return;
+
+    if (voiceState === "preview" && voicePreview) {
+      await handleSendVoicePreview();
+      return;
+    }
+
+    const trimmed = draftText.trim();
+    const pendingAtt = stagedAttachment;
+    if (!trimmed && !pendingAtt) return;
+
+    setEmojiOpen(false);
+    setSending(true);
+    setSendError(null);
+    playAsmrSfx("tap");
+
+    try {
+      let uploadedAtt: SendMessageAttachmentInput | null = null;
+      if (pendingAtt) {
+        uploadedAtt = await uploadChatAttachment(
+          pendingAtt.file,
+          pendingAtt.type,
+          pendingAtt.mimeType
+        );
+      }
+
+      const textToSend = draftText;
+      const replyTarget = replyingTo;
+      setDraftText("");
+      setReplyingTo(null);
+      const ok = await persistMessage(
+        selectedParticipant,
+        textToSend,
+        uploadedAtt,
+        pendingAtt?.previewUrl,
+        replyTarget
+      );
+      if (ok) {
+        clearStagedAttachment();
+      } else {
+        setDraftText(textToSend);
+        setReplyingTo(replyTarget);
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Could not upload attachment.";
+      setSendError(msg);
+      setLiveAnnouncement(msg);
+    } finally {
+      setUploadProgress(null);
+      setSending(false);
+      composerInputRef.current?.focus();
+    }
+  }
+
+  async function handleSaveNote(event: FormEvent) {
+    event.preventDefault();
+    if (savingNote) return;
+    setSavingNote(true);
+    setNoteError(null);
+    playAsmrSfx("select");
+    try {
+      const res = await fetch("/api/messages/notes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ body: noteDraft, theme: noteThemeDraft }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        body?: string;
+        theme?: CampusNoteTheme;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error ?? "Unable to save note.");
+      }
+      const savedBody = typeof data.body === "string" ? data.body : "";
+      const savedTheme: CampusNoteTheme =
+        savedBody && data.theme && NOTE_THEME_MAP[data.theme]
+          ? data.theme
+          : "classic";
+      setMyNote(savedBody);
+      setMyNoteTheme(savedTheme);
+      setNoteModalOpen(false);
+      setLiveAnnouncement(
+        savedBody ? "Campus note shared for 24 hours." : "Campus note cleared."
+      );
+      window.requestAnimationFrame(() => myNoteTriggerRef.current?.focus());
+    } catch (err) {
+      setNoteError(
+        err instanceof Error ? err.message : "Unable to save your note."
+      );
+    } finally {
+      setSavingNote(false);
+    }
+  }
+
+  async function handleClearNote() {
+    if (savingNote) return;
+    setSavingNote(true);
+    setNoteError(null);
+    playAsmrSfx("tap");
+    try {
+      const res = await fetch("/api/messages/notes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ body: "" }),
+      });
+      const data = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error ?? "Unable to clear note.");
+      }
+      setMyNote("");
+      setMyNoteTheme("classic");
+      setNoteDraft("");
+      setNoteThemeDraft("classic");
+      setNoteModalOpen(false);
+      setLiveAnnouncement("Campus note cleared.");
+      window.requestAnimationFrame(() => myNoteTriggerRef.current?.focus());
+    } catch (err) {
+      setNoteError(
+        err instanceof Error ? err.message : "Unable to clear your note."
+      );
+    } finally {
+      setSavingNote(false);
+    }
+  }
+
+  async function handleReplyToNote(event: FormEvent) {
+    event.preventDefault();
+    if (!selectedNote || !noteReplyDraft.trim() || sendingNoteReply) return;
+    setSendingNoteReply(true);
+    const participant: ActiveParticipant = {
+      email: selectedNote.authorEmail,
+      name: selectedNote.authorName,
+      handle: selectedNote.handle,
+      college: selectedNote.college,
+      avatarUrl: selectedNote.avatarUrl,
+    };
+    const replyText = `Replying to your note "${selectedNote.body}": ${noteReplyDraft.trim()}`;
+    const ok = await persistMessage(participant, replyText);
+    setSendingNoteReply(false);
+    if (ok) {
+      setSelectedNote(null);
+      setNoteReplyDraft("");
+      setSelectedParticipant(participant);
+      setMobileView("chat");
+    }
+  }
+
+  const showEmptyInboxState =
+    !loading && !loadError && threads.length === 0 && !normalizedQuery;
 
   return (
     <div className="w-full bg-white md:h-dvh md:overflow-hidden">
-      {/* Full-Bleed IG Direct Inbox + Split Chat Container */}
+      <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {liveAnnouncement}
+      </div>
+
       <div className="relative flex min-h-[calc(100dvh-10.5rem)] w-full md:h-full">
-        {/* Left Pane: IG Inbox Thread List */}
+        {/* Left Pane: Real Angelite Inbox */}
         <section
           aria-label="Conversation threads"
           className={cn(
@@ -617,10 +1906,10 @@ export function MessagesExperience() {
             mobileView === "chat" ? "hidden md:flex" : "flex"
           )}
         >
-          {/* IG Top Handle Header */}
+          {/* Top Handle Header */}
           <div className="flex items-center justify-between px-4 pt-3 pb-2 md:pt-5">
             <h1 className="truncate text-lg font-bold tracking-tight text-zinc-950 sm:text-xl">
-              {currentUser.handle.replace(/^@/, "")}
+              {currentUser.handle.replace(/^@+/, "")}
             </h1>
             <button
               type="button"
@@ -628,222 +1917,365 @@ export function MessagesExperience() {
                 playAsmrSfx("tap");
                 searchInputRef.current?.focus();
               }}
-              aria-label="Search or start a message"
-              className="flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full text-zinc-900 transition hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+              aria-label="Search following and followers to start a message"
+              className="flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full border border-transparent text-zinc-900 transition hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
             >
               <SquarePen aria-hidden="true" className="h-5 w-5" strokeWidth={1.5} />
             </button>
           </div>
 
-          {/* IG Soft Pill Search */}
+          {/* Following & Followers Search Bar */}
           <div className="px-4 pb-2">
             <SearchInputWithDissolve
               inputRef={searchInputRef}
-              aria-label="Search Angelites or chats"
+              aria-label="Search following and followers"
               value={searchQuery}
               onValueChange={setSearchQuery}
-              placeholder="Search"
+              onClear={() => setLiveAnnouncement("Search cleared.")}
+              placeholder="Search following & followers..."
               clearLabel="Clear search"
-              inputClassName="min-h-[42px] w-full rounded-full bg-zinc-100 pr-10 pl-10 text-base text-zinc-950 placeholder:text-zinc-500 focus:bg-zinc-100/90 focus:ring-2 focus:ring-[#7B1113]/25 sm:text-sm"
+              iconClassName="text-zinc-700"
+              inputClassName="min-h-[44px] w-full rounded-full border border-zinc-400 bg-white pr-10 pl-10 text-base text-zinc-950 placeholder:text-zinc-600 focus:border-[#7B1113] focus:ring-2 focus:ring-[#7B1113]/15 sm:text-sm"
               overlayClassName="text-base sm:text-sm"
             />
           </div>
 
-          {/* IG Notes Tray */}
-          <div
-            role="region"
-            aria-label="Campus Notes"
-            className="no-scrollbar flex items-start gap-4 overflow-x-auto px-4 pt-3 pb-2"
+          <SkeletonReveal
+            loading={loading}
+            skeleton={<InboxSkeleton />}
+            label="Loading messages and campus notes..."
+            className="flex min-h-0 flex-1 flex-col"
           >
-            {/* Your Note */}
-            <button
-              type="button"
-              onClick={() => {
-                playAsmrSfx("tap");
-                setNoteDraft(myNote);
-                setNoteModalOpen(true);
-              }}
-              className="group flex w-[70px] shrink-0 cursor-pointer flex-col items-center text-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+            {/* IG / FB Campus Notes Tray (Real Connected Angelites Only) */}
+            <div
+              role="region"
+              aria-label="Campus Notes"
+              className="no-scrollbar flex shrink-0 items-end gap-3.5 overflow-x-auto px-4 pt-4 pb-2.5"
             >
-              <span className="relative z-10 -mb-3 max-w-[84px] truncate rounded-2xl border border-zinc-200 bg-white px-2.5 py-1 text-xs font-medium text-zinc-800 shadow-xs transition group-hover:border-zinc-400">
-                {myNote || "Note..."}
-              </span>
-              <span className="relative flex h-16 w-16 items-center justify-center overflow-hidden rounded-full border border-zinc-200 bg-zinc-50">
-                <Image
-                  src={currentUser.avatarUrl}
-                  alt="Your avatar"
-                  width={64}
-                  height={64}
-                  unoptimized
-                  className="h-16 w-16 rounded-full object-cover"
-                />
-              </span>
-              <span className="mt-1.5 max-w-full truncate text-xs text-zinc-600">
-                Your note
-              </span>
-            </button>
-
-            {/* Classmates Notes */}
-            {campusNotes.map(({ thread, note }) => (
-              <button
-                key={`note-${thread.id}`}
-                type="button"
-                onClick={() => selectThread(thread.id)}
-                className="group flex w-[70px] shrink-0 cursor-pointer flex-col items-center text-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
-              >
-                <span className="relative z-10 -mb-3 max-w-[88px] truncate rounded-2xl border border-zinc-200 bg-white px-2.5 py-1 text-xs font-medium text-zinc-900 shadow-xs transition group-hover:border-zinc-400">
-                  {note}
-                </span>
-                <span className="relative h-16 w-16 rounded-full">
-                  <Image
-                    src={thread.participantAvatar}
-                    alt={thread.participantName}
-                    width={64}
-                    height={64}
-                    unoptimized
-                    className="h-16 w-16 rounded-full border border-zinc-200 object-cover"
-                  />
-                  {thread.online && (
-                    <span className="absolute right-0.5 bottom-0.5 h-3.5 w-3.5 rounded-full border-2 border-white bg-emerald-500" />
-                  )}
-                </span>
-                <span className="mt-1.5 max-w-full truncate text-xs font-medium text-zinc-800">
-                  {thread.participantName.split(" ")[0]}
-                </span>
-              </button>
-            ))}
-          </div>
-
-          {/* IG Messages Section Bar */}
-          <div className="flex items-center justify-between px-4 pt-2 pb-1.5">
-            <h2 className="text-sm font-bold text-zinc-950">Messages</h2>
-            <div className="flex items-center gap-3 text-xs font-semibold">
-              <button
-                type="button"
-                aria-pressed={inboxFilter === "all"}
-                onClick={() => {
-                  playAsmrSfx("tap");
-                  setInboxFilter("all");
-                }}
-                className={cn(
-                  "min-h-[32px] cursor-pointer px-1 transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]",
-                  inboxFilter === "all"
-                    ? "text-[#7B1113]"
-                    : "text-zinc-600 hover:text-zinc-950"
-                )}
-              >
-                All
-              </button>
-              <button
-                type="button"
-                aria-pressed={inboxFilter === "unread"}
-                onClick={() => {
-                  playAsmrSfx("tap");
-                  setInboxFilter("unread");
-                }}
-                className={cn(
-                  "min-h-[32px] cursor-pointer px-1 transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]",
-                  inboxFilter === "unread"
-                    ? "text-[#7B1113]"
-                    : "text-zinc-600 hover:text-zinc-950"
-                )}
-              >
-                Unread
-              </button>
-            </div>
-          </div>
-
-          {/* IG Conversation Rows */}
-          <div className="flex-1 overflow-y-auto pb-4">
-            {filteredThreads.length === 0 ? (
-              <div className="flex h-48 flex-col items-center justify-center px-6 text-center">
-                <MessageCircle
-                  aria-hidden="true"
-                  className="mb-2 h-7 w-7 text-zinc-400"
-                  strokeWidth={1.5}
-                />
-                <p className="text-sm font-semibold text-zinc-900">
-                  No matching messages
-                </p>
-                <p className="mt-0.5 text-xs text-zinc-600">
-                  Try another name, handle, or college code.
-                </p>
-              </div>
-            ) : (
-              filteredThreads.map((thread) => {
-                const isSelected = thread.id === activeThread?.id;
-                const isUnread = thread.unreadCount > 0;
+              {/* Your Note */}
+              {(() => {
+                const myTheme =
+                  NOTE_THEME_MAP[myNote ? myNoteTheme : "classic"];
                 return (
                   <button
-                    key={thread.id}
+                    ref={myNoteTriggerRef}
                     type="button"
-                    onClick={() => selectThread(thread.id)}
-                    className={cn(
-                      "flex min-h-[72px] w-full cursor-pointer items-center gap-3 px-4 py-2.5 text-left transition hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#7B1113]",
-                      isSelected && "md:bg-zinc-100/80"
-                    )}
+                    onClick={() => {
+                      playAsmrSfx("tap");
+                      setNoteDraft(myNote);
+                      setNoteThemeDraft(myNote ? myNoteTheme : "classic");
+                      setNoteError(null);
+                      setNoteModalOpen(true);
+                    }}
+                    aria-label={
+                      myNote
+                        ? `Edit your campus note: ${myNote}`
+                        : "Share a campus note"
+                    }
+                    className="group flex min-h-[44px] w-[84px] shrink-0 cursor-pointer flex-col items-center rounded-2xl text-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
                   >
-                    <div className="relative shrink-0">
+                    <span className="relative z-10 -mb-2.5 transition-transform duration-200 group-hover:-translate-y-0.5">
+                      <NoteCloudBubble
+                        text={myNote || "Note..."}
+                        theme={myTheme}
+                        size="tray"
+                        isPlaceholder={!myNote}
+                      />
+                    </span>
+                    <span className="relative flex h-16 w-16 items-center justify-center overflow-hidden rounded-full border-2 border-white bg-zinc-50 shadow-xs ring-1 ring-zinc-200">
                       <Image
-                        src={thread.participantAvatar}
-                        alt={thread.participantName}
-                        width={56}
-                        height={56}
-                        unoptimized
-                        className="h-14 w-14 rounded-full border border-zinc-200 object-cover"
-                      />
-                      {thread.online && (
-                        <span className="absolute right-0 bottom-0 h-3.5 w-3.5 rounded-full border-2 border-white bg-emerald-500" />
-                      )}
-                    </div>
-
-                    <div className="min-w-0 flex-1">
-                      <p
-                        className={cn(
-                          "truncate text-sm text-zinc-950",
-                          isUnread ? "font-bold" : "font-semibold"
-                        )}
-                      >
-                        {thread.participantName}
-                      </p>
-                      <div className="mt-0.5 flex items-center gap-1.5 text-xs">
-                        <p
-                          className={cn(
-                            "truncate",
-                            isUnread
-                              ? "font-semibold text-zinc-950"
-                              : "text-zinc-600"
-                          )}
-                        >
-                          {thread.lastMessagePreview}
-                        </p>
-                        <span className="shrink-0 text-zinc-500">
-                          · {thread.lastActive}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="flex shrink-0 items-center gap-2.5">
-                      {isUnread && (
-                        <span
-                          aria-label={`${thread.unreadCount} unread`}
-                          className="h-2.5 w-2.5 rounded-full bg-[#7B1113]"
-                        />
-                      )}
-                      <Camera
+                        src={currentUser.avatarUrl}
+                        alt=""
                         aria-hidden="true"
-                        className="h-5 w-5 text-zinc-500"
-                        strokeWidth={1.5}
+                        width={64}
+                        height={64}
+                        unoptimized={shouldUnoptimizeImage(currentUser.avatarUrl)}
+                        className="h-16 w-16 rounded-full object-cover"
                       />
-                    </div>
+                    </span>
+                    <span className="mt-1.5 max-w-full truncate text-xs font-medium text-zinc-700">
+                      Your note
+                    </span>
                   </button>
                 );
-              })
+              })()}
+
+              {/* Real Following / Followers Notes */}
+              {notes.map((note) => {
+                const noteStyle = NOTE_THEME_MAP[note.theme] ?? NOTE_THEME_MAP.classic;
+                return (
+                  <button
+                    key={note.authorEmail}
+                    type="button"
+                    onClick={(event) => {
+                      playAsmrSfx("tap");
+                      viewNoteTriggerRef.current = event.currentTarget;
+                      setNoteReplyDraft("");
+                      setSelectedNote(note);
+                    }}
+                    aria-label={`View ${note.authorName}'s note: ${note.body}`}
+                    className="group flex min-h-[44px] w-[84px] shrink-0 cursor-pointer flex-col items-center rounded-2xl text-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                  >
+                    <span className="relative z-10 -mb-2.5 transition-transform duration-200 group-hover:-translate-y-0.5">
+                      <NoteCloudBubble
+                        text={note.body}
+                        theme={noteStyle}
+                        size="tray"
+                      />
+                    </span>
+                    <span className="relative flex h-16 w-16 items-center justify-center overflow-hidden rounded-full border-2 border-white bg-zinc-50 shadow-xs ring-1 ring-zinc-200">
+                      <Image
+                        src={note.avatarUrl}
+                        alt=""
+                        aria-hidden="true"
+                        width={64}
+                        height={64}
+                        unoptimized={shouldUnoptimizeImage(note.avatarUrl)}
+                        className="h-16 w-16 rounded-full object-cover"
+                      />
+                    </span>
+                    <span className="mt-1.5 max-w-full truncate text-xs font-medium text-zinc-900">
+                      {note.firstName}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {loadError && (
+              <div
+                role="alert"
+                className="mx-4 my-2 rounded-2xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-900"
+              >
+                <p>{loadError}</p>
+                <button
+                  type="button"
+                  onClick={() => void fetchInbox({ initial: true })}
+                  className="mt-1.5 font-semibold underline hover:text-rose-950"
+                >
+                  Try again
+                </button>
+              </div>
             )}
-          </div>
+
+            {/* Filter Tabs */}
+            <div className="flex shrink-0 items-center justify-between border-b border-zinc-200 px-4 pt-1 pb-2">
+              <h2 className="text-sm font-bold text-zinc-950">Messages</h2>
+              <div
+                role="tablist"
+                aria-label="Filter conversations"
+                className="flex items-center gap-1"
+              >
+                {(
+                  [
+                    { id: "all", label: "All" },
+                    {
+                      id: "unread",
+                      label: totalUnread > 0 ? `Unread (${totalUnread})` : "Unread",
+                    },
+                  ] as const
+                ).map((tab, index) => {
+                  const selected = inboxFilter === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      ref={(el) => {
+                        tabRefs.current[tab.id] = el;
+                      }}
+                      id={`messages-tab-${tab.id}`}
+                      type="button"
+                      role="tab"
+                      tabIndex={selected ? 0 : -1}
+                      aria-selected={selected}
+                      aria-controls="messages-inbox-panel"
+                      onKeyDown={(e) => handleTabKeyDown(e, index)}
+                      onClick={() => {
+                        playAsmrSfx("tap");
+                        setInboxFilter(tab.id);
+                      }}
+                      className={cn(
+                        "inline-flex min-h-[44px] cursor-pointer items-center rounded-full px-3 text-xs font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]",
+                        selected
+                          ? "bg-[#7B1113]/10 text-[#7B1113]"
+                          : "text-zinc-700 hover:bg-zinc-100 hover:text-zinc-950"
+                      )}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Scrollable Inbox Panel */}
+            <div
+              id="messages-inbox-panel"
+              role="tabpanel"
+              aria-labelledby={`messages-tab-${inboxFilter}`}
+              className="subtle-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-contain pb-4"
+            >
+              {/* Search Results: Following & Followers ONLY */}
+              {normalizedQuery ? (
+                matchingConnections.length === 0 && filteredThreads.length === 0 ? (
+                  <div className="flex h-52 flex-col items-center justify-center px-6 text-center">
+                    <p className="text-sm font-semibold text-zinc-950">
+                      No matching Angelites
+                    </p>
+                    <p className="mt-1 max-w-xs text-xs leading-relaxed text-zinc-700">
+                      You can search people you follow or who follow you. Follow
+                      an Angelite on their profile to start messaging.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="divide-y divide-zinc-100">
+                    {matchingConnections.length > 0 && (
+                      <div className="py-1">
+                        <p className="px-4 py-1.5 text-[11px] font-bold tracking-wide text-zinc-700 uppercase">
+                          Following &amp; Followers
+                        </p>
+                        {matchingConnections.map((conn) => {
+                          const rel = relationLabel(conn);
+                          const isSelected =
+                            selectedParticipant?.email.toLowerCase() ===
+                            conn.email.toLowerCase();
+                          return (
+                            <button
+                              key={conn.email}
+                              type="button"
+                              onClick={() =>
+                                openConversation(connectionToParticipant(conn))
+                              }
+                              className={cn(
+                                "flex min-h-[68px] w-full cursor-pointer items-center gap-3 px-4 py-2.5 text-left transition hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#7B1113]",
+                                isSelected && "bg-zinc-100/80"
+                              )}
+                            >
+                              <Image
+                                src={conn.avatarUrl}
+                                alt=""
+                                aria-hidden="true"
+                                width={48}
+                                height={48}
+                                unoptimized={shouldUnoptimizeImage(conn.avatarUrl)}
+                                className="h-12 w-12 shrink-0 rounded-full border border-zinc-300 object-cover"
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1">
+                                  <span className="truncate text-sm font-semibold text-zinc-950">
+                                    {conn.firstName} {conn.lastName}
+                                  </span>
+                                  <ShieldCheck
+                                    aria-hidden="true"
+                                    className="h-3.5 w-3.5 shrink-0 text-emerald-700"
+                                    strokeWidth={1.75}
+                                  />
+                                </div>
+                                <p className="truncate text-xs font-medium text-zinc-700">
+                                  {conn.handle} · {conn.college}
+                                </p>
+                              </div>
+                              {rel && (
+                                <span className="shrink-0 rounded-full bg-zinc-200/80 px-2.5 py-0.5 text-[11px] font-semibold text-zinc-900">
+                                  {rel}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )
+              ) : showEmptyInboxState ? (
+                <div className="flex min-h-[320px] flex-col items-center justify-center px-6 py-12 text-center">
+                  <EmptyChatsSvg className="h-24 w-24 text-zinc-900" />
+                  <p className="mt-4 text-base font-bold tracking-tight text-zinc-950">
+                    you don&apos;t have any chats yet
+                  </p>
+                  <p className="mt-1.5 max-w-xs text-xs leading-relaxed text-zinc-700">
+                    {connections.length > 0
+                      ? "Search your following and followers above to start a conversation."
+                      : "Follow real Angelites from the feed or search bar to start messaging."}
+                  </p>
+                </div>
+              ) : filteredThreads.length === 0 ? (
+                <div className="flex h-48 flex-col items-center justify-center px-6 text-center">
+                  <p className="text-sm font-semibold text-zinc-950">
+                    No unread messages
+                  </p>
+                  <p className="mt-1 text-xs text-zinc-700">
+                    You are all caught up with your inbox.
+                  </p>
+                </div>
+              ) : (
+                filteredThreads.map((thread) => {
+                  const participant = threadToParticipant(thread);
+                  const isSelected =
+                    selectedParticipant?.email.toLowerCase() ===
+                    participant.email.toLowerCase();
+                  const isUnread = thread.unreadCount > 0;
+                  return (
+                    <button
+                      key={thread.id}
+                      type="button"
+                      onClick={() => openConversation(participant, thread.unreadCount)}
+                      className={cn(
+                        "flex min-h-[72px] w-full cursor-pointer items-center gap-3 border-l-4 px-3.5 py-2.5 text-left transition hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#7B1113]",
+                        isUnread ? "border-l-[#7B1113] bg-[#7B1113]/[0.04]" : "border-l-transparent",
+                        isSelected && "md:bg-zinc-100/90"
+                      )}
+                    >
+                      <Image
+                        src={thread.participantAvatar}
+                        alt=""
+                        aria-hidden="true"
+                        width={52}
+                        height={52}
+                        unoptimized={shouldUnoptimizeImage(thread.participantAvatar)}
+                        className="h-13 w-13 shrink-0 rounded-full border border-zinc-300 object-cover"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p
+                          className={cn(
+                            "truncate text-sm text-zinc-950",
+                            isUnread ? "font-bold" : "font-semibold"
+                          )}
+                        >
+                          {isUnread && (
+                            <span className="sr-only">Unread chat: </span>
+                          )}
+                          {thread.participantName}
+                        </p>
+                        <div className="mt-0.5 flex items-center gap-1.5 text-xs">
+                          <p
+                            className={cn(
+                              "truncate",
+                              isUnread
+                                ? "font-semibold text-zinc-950"
+                                : "text-zinc-700"
+                            )}
+                          >
+                            {thread.lastMessagePreview}
+                          </p>
+                          <span className="shrink-0 text-zinc-600">
+                            · {thread.lastActive}
+                          </span>
+                        </div>
+                      </div>
+                      {isUnread && (
+                        <span className="inline-flex min-h-[20px] min-w-[20px] shrink-0 items-center justify-center rounded-full bg-[#7B1113] px-1.5 text-[11px] font-bold text-white tabular-nums">
+                          {thread.unreadCount}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </SkeletonReveal>
         </section>
 
-        {/* Right Pane: IG Active Chat View */}
+        {/* Right Pane: Active Real Conversation */}
         <section
           aria-label="Active chat"
           className={cn(
@@ -851,1079 +2283,1276 @@ export function MessagesExperience() {
             mobileView === "list" ? "hidden md:flex" : "flex"
           )}
         >
-          {activeThread ? (
-            <AnimatePresence mode="wait">
-              <motion.div
-                key={activeThread.id}
-                initial={
-                  prefersReducedMotion ? { opacity: 1 } : { opacity: 0, x: 10 }
-                }
-                animate={{ opacity: 1, x: 0 }}
-                exit={
-                  prefersReducedMotion ? { opacity: 0 } : { opacity: 0, x: -8 }
-                }
-                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-                className="flex h-full flex-col"
-              >
-                {/* IG Chat Header */}
-                <header className="flex items-center justify-between gap-2 border-b border-zinc-200 bg-white px-2.5 py-2.5 sm:px-5">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        playAsmrSfx("tap");
-                        setMobileView("list");
-                      }}
-                      aria-label="Back to messages"
-                      className="inline-flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-full text-zinc-900 transition hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] md:hidden"
-                    >
-                      <ArrowLeft aria-hidden="true" className="h-5 w-5" strokeWidth={1.5} />
-                    </button>
+          {selectedParticipant ? (
+            <div className="flex h-full flex-col">
+              {/* Chat Header */}
+              <header className="flex shrink-0 items-center justify-between gap-2 border-b border-zinc-200 bg-white px-2.5 py-2.5 sm:px-5">
+                <div className="flex min-w-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playAsmrSfx("tap");
+                      setMobileView("list");
+                    }}
+                    aria-label="Back to messages"
+                    className="inline-flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-full text-zinc-900 transition hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] md:hidden"
+                  >
+                    <ArrowLeft aria-hidden="true" className="h-5 w-5" strokeWidth={1.5} />
+                  </button>
 
-                    <div className="relative shrink-0">
-                      <Image
-                        src={activeThread.participantAvatar}
-                        alt={activeThread.participantName}
-                        width={38}
-                        height={38}
-                        unoptimized
-                        className="h-9.5 w-9.5 rounded-full border border-zinc-200 object-cover"
-                      />
-                      {activeThread.online && (
-                        <span className="absolute right-0 bottom-0 h-2.5 w-2.5 rounded-full border-2 border-white bg-emerald-500" />
+                  <Link
+                    href={profileHrefFromHandle(selectedParticipant.handle)}
+                    onClick={() => playAsmrSfx("tap")}
+                    className="flex min-w-0 items-center gap-2.5 rounded-full pr-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                  >
+                    <Image
+                      src={selectedParticipant.avatarUrl}
+                      alt={selectedParticipant.name}
+                      width={40}
+                      height={40}
+                      unoptimized={shouldUnoptimizeImage(
+                        selectedParticipant.avatarUrl
                       )}
-                    </div>
-
+                      className="h-10 w-10 shrink-0 rounded-full border border-zinc-300 object-cover"
+                    />
                     <div className="min-w-0">
-                      <h2 className="truncate text-sm font-bold text-zinc-950">
-                        {activeThread.participantName}
+                      <h2 className="truncate text-sm font-bold text-zinc-950 hover:underline">
+                        {selectedParticipant.name}
                       </h2>
-                      <p className="truncate text-xs text-zinc-600">
-                        {activeThread.online
-                          ? "Active now"
-                          : activeThread.participantHandle}{" "}
-                        · {activeThread.participantCollege}
+                      <p className="truncate text-xs font-medium text-zinc-700">
+                        {selectedParticipant.handle} · {selectedParticipant.college}
                       </p>
                     </div>
-                  </div>
+                  </Link>
+                </div>
+              </header>
 
-                  {/* Clean IG Call Actions */}
-                  <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
-                    <button
-                      type="button"
-                      onClick={() => startCall("voice")}
-                      aria-label={`Voice call ${activeThread.participantName}`}
-                      className="inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full text-zinc-900 transition hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
-                    >
-                      <Phone aria-hidden="true" className="h-5 w-5" strokeWidth={1.5} />
-                    </button>
+              {/* Message History */}
+              <div className="subtle-scrollbar min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain bg-white px-3 py-4 sm:px-5">
+                <div className="flex flex-col items-center py-5 text-center">
+                  <Image
+                    src={selectedParticipant.avatarUrl}
+                    alt={selectedParticipant.name}
+                    width={72}
+                    height={72}
+                    unoptimized={shouldUnoptimizeImage(
+                      selectedParticipant.avatarUrl
+                    )}
+                    className="h-18 w-18 rounded-full border border-zinc-300 object-cover"
+                  />
+                  <p className="mt-2.5 text-base font-bold text-zinc-950">
+                    {selectedParticipant.name}
+                  </p>
+                  <p className="text-xs font-medium text-zinc-700">
+                    {selectedParticipant.handle} · {selectedParticipant.college}
+                  </p>
+                  <Link
+                    href={profileHrefFromHandle(selectedParticipant.handle)}
+                    onClick={() => playAsmrSfx("tap")}
+                    className="mt-3 inline-flex min-h-[40px] cursor-pointer items-center gap-1 rounded-full border border-zinc-400 bg-white px-4 text-xs font-semibold text-zinc-900 transition hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                  >
+                    <span>View Profile</span>
+                    <ArrowUpRight aria-hidden="true" className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  </Link>
+                </div>
 
-                    <button
-                      type="button"
-                      onClick={() => startCall("video")}
-                      aria-label={`Video call ${activeThread.participantName}`}
-                      className="inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full text-zinc-900 transition hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
-                    >
-                      <Video aria-hidden="true" className="h-5 w-5" strokeWidth={1.5} />
-                    </button>
-                  </div>
-                </header>
-
-                {/* IG Messages Scroll Area */}
-                <div className="flex-1 space-y-3 overflow-y-auto bg-white px-3 py-4 sm:px-5">
-                  {/* Centered IG Participant Intro */}
-                  <div className="flex flex-col items-center py-5 text-center">
-                    <Image
-                      src={activeThread.participantAvatar}
-                      alt={activeThread.participantName}
-                      width={72}
-                      height={72}
-                      unoptimized
-                      className="h-18 w-18 rounded-full border border-zinc-200 object-cover"
-                    />
-                    <p className="mt-2.5 text-base font-bold text-zinc-950">
-                      {activeThread.participantName}
-                    </p>
-                    <p className="text-xs text-zinc-600">
-                      {activeThread.participantHandle} · {activeThread.participantCollege}
-                    </p>
-                    <p className="mt-0.5 text-xs text-zinc-600">
-                      HAUmeyt · Holy Angel University
-                    </p>
-                  </div>
-
-                  {activeThread.messages.map((msg) => {
+                {activeMessages.length === 0 ? (
+                  <p className="py-4 text-center text-xs font-medium text-zinc-700">
+                    Say hello to start your conversation with{" "}
+                    {selectedParticipant.name}.
+                  </p>
+                ) : (
+                  activeMessages.map((msg) => {
                     const isMe = msg.senderId === "me";
                     const att = msg.attachment;
+                    const sharedPost = att?.sharedPost;
+                    const isJumboEmoji =
+                      !att && Boolean(msg.text) && isJumboEmojiMessage(msg.text);
+                    const isTemp = msg.id.startsWith("temp-");
+                    const isMenuOpen = openReactionMenuId === msg.id;
+                    const isHighlighted = highlightedMessageId === msg.id;
+                    const groupedReactions = (msg.reactions ?? []).reduce<
+                      { emoji: string; count: number; hasMe: boolean; names: string[] }[]
+                    >((acc, rx) => {
+                      const existing = acc.find((item) => item.emoji === rx.emoji);
+                      if (existing) {
+                        existing.count += 1;
+                        if (rx.isMe) existing.hasMe = true;
+                        existing.names.push(rx.userName);
+                      } else {
+                        acc.push({
+                          emoji: rx.emoji,
+                          count: 1,
+                          hasMe: rx.isMe,
+                          names: [rx.userName],
+                        });
+                      }
+                      return acc;
+                    }, []);
+                    const myReactionEmoji =
+                      msg.reactions?.find((rx) => rx.isMe)?.emoji ?? null;
 
                     return (
                       <motion.div
                         key={msg.id}
+                        ref={(el) => {
+                          messageRowRefs.current[msg.id] = el;
+                        }}
                         initial={
                           prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: 6 }
                         }
                         animate={{ opacity: 1, y: 0 }}
                         transition={{ duration: 0.16 }}
                         className={cn(
-                          "flex flex-col",
-                          isMe ? "items-end" : "items-start"
+                          "group/msg flex flex-col scroll-my-16 rounded-2xl transition-shadow duration-300",
+                          isMe ? "items-end" : "items-start",
+                          isHighlighted && "ring-2 ring-[#7B1113]/50 ring-offset-2"
                         )}
                       >
                         <div
                           className={cn(
-                            "flex max-w-[88%] items-end gap-2 sm:max-w-[74%]",
+                            "flex max-w-[92%] items-end gap-2 sm:max-w-[78%]",
                             isMe ? "flex-row-reverse" : "flex-row"
                           )}
                         >
                           {!isMe && (
                             <Image
-                              src={activeThread.participantAvatar}
+                              src={selectedParticipant.avatarUrl}
                               alt=""
+                              aria-hidden="true"
                               width={28}
                               height={28}
-                              unoptimized
-                              aria-hidden="true"
-                              className="h-7 w-7 shrink-0 rounded-full border border-zinc-200 object-cover"
+                              unoptimized={shouldUnoptimizeImage(
+                                selectedParticipant.avatarUrl
+                              )}
+                              className="h-7 w-7 shrink-0 rounded-full border border-zinc-300 object-cover"
                             />
                           )}
 
                           <div
                             className={cn(
-                              "space-y-2",
+                              "flex min-w-0 flex-col gap-1",
                               isMe ? "items-end" : "items-start"
                             )}
                           >
-                            {msg.text && (
-                              <div
+                            {/* Quoted Reply Preview */}
+                            {msg.replyTo && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleJumpToMessage(msg.replyTo!.messageId)
+                                }
+                                aria-label={`Jump to replied message from ${msg.replyTo.senderName}: ${msg.replyTo.text}`}
                                 className={cn(
-                                  "rounded-[22px] px-4 py-2.5 text-sm leading-relaxed",
+                                  "flex max-w-[240px] cursor-pointer flex-col rounded-xl px-2.5 py-1.5 text-left transition hover:bg-zinc-200/80 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#7B1113] sm:max-w-[300px]",
                                   isMe
-                                    ? "rounded-br-md bg-gradient-to-br from-[#7B1113] to-[#981B1E] text-white"
-                                    : "rounded-bl-md bg-zinc-100 text-zinc-950"
+                                    ? "items-end border-r-2 border-r-[#7B1113]/60 bg-zinc-100/90 text-right"
+                                    : "items-start border-l-2 border-l-[#7B1113]/60 bg-zinc-100/90"
                                 )}
                               >
-                                {msg.text}
-                              </div>
+                                <span className="text-[11px] font-semibold text-zinc-700">
+                                  Replied to{" "}
+                                  {msg.replyTo.isMe
+                                    ? "You"
+                                    : msg.replyTo.senderName.split(" ")[0]}
+                                </span>
+                                <span className="max-w-full truncate text-xs text-zinc-600">
+                                  {msg.replyTo.text}
+                                </span>
+                              </button>
                             )}
 
-                          {/* Document Attachment Card */}
-                          {att?.type === "document" && (
-                            <div className="w-full max-w-xs overflow-hidden rounded-2xl border border-zinc-200 bg-white p-3 shadow-xs">
-                              <div className="flex items-start gap-2.5">
-                                <span
+                            {/* Bubble + Action Controls Row */}
+                            <div
+                              className={cn(
+                                "relative flex items-center gap-1.5",
+                                isMe ? "flex-row-reverse" : "flex-row"
+                              )}
+                            >
+                              {/* Floating Quick Reaction Bar */}
+                              {isMenuOpen && !isTemp && (
+                                <div
+                                  data-reaction-control="true"
+                                  role="toolbar"
+                                  aria-label="React to message"
                                   className={cn(
-                                    "flex h-10 w-10 shrink-0 items-center justify-center rounded-xl",
-                                    att.name.endsWith(".xlsx")
-                                      ? "bg-emerald-50 text-emerald-700"
-                                      : att.name.endsWith(".pdf")
-                                        ? "bg-rose-50 text-[#7B1113]"
-                                        : "bg-blue-50 text-blue-700"
+                                    "absolute bottom-full z-30 mb-1.5 flex items-center gap-0.5 rounded-full border border-zinc-200 bg-white px-1.5 py-1 shadow-[0_8px_24px_rgba(15,15,19,0.16)]",
+                                    isMe ? "right-0" : "left-0"
                                   )}
                                 >
-                                  {att.name.endsWith(".xlsx") ? (
-                                    <FileSpreadsheet
-                                      className="h-5 w-5"
-                                      strokeWidth={1.5}
-                                    />
-                                  ) : (
-                                    <FileText
-                                      className="h-5 w-5"
-                                      strokeWidth={1.5}
-                                    />
-                                  )}
-                                </span>
-                                <div className="min-w-0 flex-1">
-                                  <p className="truncate text-xs font-semibold text-zinc-950">
-                                    {att.name}
-                                  </p>
-                                  <p className="text-[11px] text-zinc-500">
-                                    {att.mimeLabel ?? "Document"} •{" "}
-                                    {att.sizeLabel ?? "1.0 MB"}
-                                  </p>
+                                  {QUICK_REACTIONS.map((emoji) => {
+                                    const active = myReactionEmoji === emoji;
+                                    return (
+                                      <button
+                                        key={emoji}
+                                        type="button"
+                                        onClick={() =>
+                                          void handleToggleReaction(msg.id, emoji)
+                                        }
+                                        aria-label={
+                                          active
+                                            ? `Remove ${emoji} reaction`
+                                            : `React with ${emoji}`
+                                        }
+                                        aria-pressed={active}
+                                        className={cn(
+                                          "flex h-9 w-9 cursor-pointer items-center justify-center rounded-full text-xl leading-none transition hover:scale-125 hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-[#7B1113]",
+                                          active &&
+                                            "bg-[#7B1113]/10 ring-1 ring-[#7B1113]/40"
+                                        )}
+                                      >
+                                        <span aria-hidden="true">{emoji}</span>
+                                      </button>
+                                    );
+                                  })}
                                 </div>
-                              </div>
+                              )}
 
-                              <div className="mt-2.5 flex items-center gap-2 border-t border-zinc-100 pt-2">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    playAsmrSfx("tap");
-                                    setPreviewDoc(att);
-                                  }}
-                                  className="inline-flex flex-1 items-center justify-center gap-1 rounded-xl border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 text-[11px] font-medium text-zinc-800 transition hover:bg-zinc-100"
-                                >
-                                  <ExternalLink
-                                    className="h-3.5 w-3.5"
-                                    strokeWidth={1.5}
+                              {/* Message Content Stack */}
+                              <div
+                                onDoubleClick={() => {
+                                  if (!isTemp) {
+                                    void handleToggleReaction(msg.id, "❤️");
+                                  }
+                                }}
+                                className={cn(
+                                  "flex flex-col gap-1.5",
+                                  isMe ? "items-end" : "items-start"
+                                )}
+                              >
+                                {att?.type === "image" && att.previewUrl && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setLightboxImage({
+                                        url: att.previewUrl!,
+                                        name: att.name || "Photo",
+                                      })
+                                    }
+                                    aria-label={`View photo ${att.name || ""}`.trim()}
+                                    className="group block max-w-[260px] cursor-pointer overflow-hidden rounded-2xl border border-zinc-200 bg-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                                  >
+                                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                                    <img
+                                      src={att.previewUrl}
+                                      alt={att.name || "Shared photo"}
+                                      loading="lazy"
+                                      className="max-h-[320px] w-full object-cover transition duration-200 group-hover:scale-[1.02]"
+                                    />
+                                  </button>
+                                )}
+
+                                {att?.type === "video" && att.previewUrl && (
+                                  <div className="w-[260px] max-w-full overflow-hidden rounded-2xl border border-zinc-200 bg-black sm:w-[280px]">
+                                    <video
+                                      src={att.previewUrl}
+                                      controls
+                                      playsInline
+                                      preload="metadata"
+                                      aria-label={att.name || "Shared video"}
+                                      className="max-h-[320px] w-full"
+                                    />
+                                  </div>
+                                )}
+
+                                {att?.type === "audio" && att.previewUrl && (
+                                  <VoiceMessageBubble
+                                    id={msg.id}
+                                    src={att.previewUrl}
+                                    durationSec={att.durationSec}
+                                    isMe={isMe}
                                   />
-                                  Preview
-                                </button>
-                                {att.previewUrl ? (
+                                )}
+
+                                {att?.type === "document" && att.previewUrl && (
                                   <a
                                     href={att.previewUrl}
-                                    download={att.name}
-                                    onClick={() => playAsmrSfx("select")}
-                                    className="inline-flex flex-1 items-center justify-center gap-1 rounded-xl bg-zinc-950 px-2.5 py-1.5 text-[11px] font-medium text-white transition hover:bg-zinc-800"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className={cn(
+                                      "flex w-[248px] max-w-full items-center gap-2.5 rounded-2xl border px-3.5 py-2.5 text-left transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] sm:w-[268px]",
+                                      isMe
+                                        ? "border-[#7B1113] bg-[#7B1113] text-white hover:bg-[#5E0D0F]"
+                                        : "border-zinc-300 bg-white text-zinc-950 hover:border-[#7B1113]"
+                                    )}
                                   >
+                                    <span
+                                      className={cn(
+                                        "flex h-9 w-9 shrink-0 items-center justify-center rounded-xl",
+                                        isMe
+                                          ? "bg-white/20 text-white"
+                                          : "bg-zinc-100 text-[#7B1113]"
+                                      )}
+                                    >
+                                      <FileText
+                                        aria-hidden="true"
+                                        className="h-4.5 w-4.5"
+                                        strokeWidth={1.6}
+                                      />
+                                    </span>
+                                    <div className="min-w-0 flex-1">
+                                      <p className="truncate text-xs font-semibold">
+                                        {att.name}
+                                      </p>
+                                      {att.sizeLabel && (
+                                        <p
+                                          className={cn(
+                                            "text-[11px] tabular-nums",
+                                            isMe
+                                              ? "text-white/85"
+                                              : "text-zinc-600"
+                                          )}
+                                        >
+                                          {att.sizeLabel}
+                                        </p>
+                                      )}
+                                    </div>
                                     <Download
-                                      className="h-3.5 w-3.5"
-                                      strokeWidth={1.5}
+                                      aria-hidden="true"
+                                      className={cn(
+                                        "h-4 w-4 shrink-0",
+                                        isMe ? "text-white/90" : "text-zinc-700"
+                                      )}
+                                      strokeWidth={1.75}
                                     />
-                                    Download
                                   </a>
-                                ) : (
+                                )}
+
+                                {msg.text && (
+                                  <div
+                                    className={cn(
+                                      isJumboEmoji
+                                        ? "px-1 py-0.5 text-4xl leading-tight"
+                                        : "rounded-[22px] px-4 py-2.5 text-sm leading-relaxed break-words",
+                                      !isJumboEmoji &&
+                                        (isMe
+                                          ? "rounded-br-md bg-[#7B1113] text-white"
+                                          : "rounded-bl-md bg-zinc-100 text-zinc-950")
+                                    )}
+                                  >
+                                    {msg.text}
+                                  </div>
+                                )}
+
+                                {sharedPost && (
+                                  <Link
+                                    href={`/post/${encodeURIComponent(sharedPost.postId)}`}
+                                    className="block w-full max-w-xs rounded-2xl border border-zinc-300 bg-white p-3 text-left transition hover:border-[#7B1113] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                                  >
+                                    <p className="text-xs font-bold text-zinc-950">
+                                      {sharedPost.isAnonymous
+                                        ? "Anonymous Angelite"
+                                        : sharedPost.authorName}
+                                    </p>
+                                    <p className="mt-1 line-clamp-3 text-xs leading-relaxed text-zinc-700">
+                                      {sharedPost.content}
+                                    </p>
+                                    <span className="mt-2 inline-flex items-center gap-1 text-[11px] font-semibold text-[#7B1113]">
+                                      <span>View post</span>
+                                      <ArrowUpRight
+                                        aria-hidden="true"
+                                        className="h-3 w-3"
+                                        strokeWidth={1.75}
+                                      />
+                                    </span>
+                                  </Link>
+                                )}
+                              </div>
+
+                              {/* React & Reply Action Controls */}
+                              {!isTemp && (
+                                <div
+                                  data-reaction-control="true"
+                                  className={cn(
+                                    "flex shrink-0 items-center gap-0.5 transition-opacity duration-150",
+                                    isMenuOpen
+                                      ? "opacity-100"
+                                      : "opacity-75 md:opacity-0 md:group-hover/msg:opacity-100 md:group-focus-within/msg:opacity-100"
+                                  )}
+                                >
                                   <button
                                     type="button"
                                     onClick={() => {
-                                      playAsmrSfx("select");
-                                      triggerSampleDocDownload(att);
+                                      playAsmrSfx("tap");
+                                      setOpenReactionMenuId((prev) =>
+                                        prev === msg.id ? null : msg.id
+                                      );
                                     }}
-                                    className="inline-flex flex-1 items-center justify-center gap-1 rounded-xl bg-zinc-950 px-2.5 py-1.5 text-[11px] font-medium text-white transition hover:bg-zinc-800"
+                                    aria-label="React to message"
+                                    aria-expanded={isMenuOpen}
+                                    title="React"
+                                    className={cn(
+                                      "flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-zinc-600 transition hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-[#7B1113]",
+                                      isMenuOpen &&
+                                        "bg-[#7B1113]/10 text-[#7B1113]"
+                                    )}
                                   >
-                                    <Download
-                                      className="h-3.5 w-3.5"
-                                      strokeWidth={1.5}
+                                    <SmilePlus
+                                      aria-hidden="true"
+                                      className="h-4 w-4"
+                                      strokeWidth={1.6}
                                     />
-                                    Download
                                   </button>
-                                )}
-                              </div>
-                            </div>
-                          )}
-
-                          {/* Image Attachment Card */}
-                          {att?.type === "image" && att.previewUrl && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                playAsmrSfx("tap");
-                                setPreviewImage(att);
-                              }}
-                              className="group block overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-xs transition hover:border-zinc-300"
-                            >
-                              <div className="relative h-48 w-64 sm:w-72">
-                                <Image
-                                  src={att.previewUrl}
-                                  alt={att.name}
-                                  fill
-                                  unoptimized
-                                  className="object-cover transition duration-300 group-hover:scale-[1.02]"
-                                />
-                              </div>
-                              <div className="flex items-center justify-between px-3 py-2 text-left">
-                                <span className="truncate text-[11px] font-medium text-zinc-700">
-                                  {att.name}
-                                </span>
-                                <span className="ml-2 shrink-0 text-[10px] text-zinc-400">
-                                  {att.sizeLabel ?? "Photo"}
-                                </span>
-                              </div>
-                            </button>
-                          )}
-
-                          {/* Video Attachment Card */}
-                          {att?.type === "video" && (
-                            <div className="w-64 sm:w-72">
-                              {att.previewUrl ? (
-                                <div className="overflow-hidden rounded-2xl border border-zinc-200 bg-zinc-950 shadow-xs">
-                                  <video
-                                    src={att.previewUrl}
-                                    controls
-                                    playsInline
-                                    className="max-h-52 w-full bg-black object-contain"
-                                  />
-                                  <div className="flex items-center justify-between bg-white px-3 py-2">
-                                    <span className="truncate text-[11px] font-medium text-zinc-700">
-                                      {att.name}
-                                    </span>
-                                    <span className="ml-2 shrink-0 text-[10px] text-zinc-400">
-                                      {att.sizeLabel ?? "Video"}
-                                    </span>
-                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleStartReply(msg)}
+                                    aria-label="Reply to message"
+                                    title="Reply"
+                                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-zinc-600 transition hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-[#7B1113]"
+                                  >
+                                    <Reply
+                                      aria-hidden="true"
+                                      className="h-4 w-4"
+                                      strokeWidth={1.6}
+                                    />
+                                  </button>
                                 </div>
-                              ) : (
-                                <SimulatedVideoCard
-                                  name={att.name}
-                                  sizeLabel={att.sizeLabel}
-                                />
                               )}
                             </div>
-                          )}
 
-                          {/* Verified Session Details Card */}
-                          {att?.type === "session-card" && att.sessionCard && (
-                            <div className="w-full max-w-xs overflow-hidden rounded-2xl border border-[#7B1113]/25 bg-gradient-to-br from-[#7B1113]/[0.06] via-amber-50/50 to-white p-3.5 shadow-xs">
-                              <div className="mb-2.5 flex items-center justify-between gap-2">
-                                <span className="inline-flex items-center gap-1 rounded-full bg-[#7B1113] px-2.5 py-0.5 text-[10px] font-semibold text-white">
-                                  <ShieldCheck
-                                    className="h-3 w-3"
-                                    strokeWidth={1.5}
-                                  />
-                                  Verified Session Card
-                                </span>
-                                <span className="text-xs font-medium text-zinc-600">
-                                  HAU ID
-                                </span>
-                              </div>
-
-                              <div className="space-y-1.5 text-xs text-zinc-800">
-                                <div className="flex items-center gap-2">
-                                  <Clock
-                                    className="h-3.5 w-3.5 shrink-0 text-[#7B1113]"
-                                    strokeWidth={1.5}
-                                  />
-                                  <span className="text-zinc-500">Time:</span>
-                                  <span className="font-medium">
-                                    {att.sessionCard.time}
-                                  </span>
-                                </div>
-                                <div className="flex items-center gap-2">
-                                  <MapPin
-                                    className="h-3.5 w-3.5 shrink-0 text-[#7B1113]"
-                                    strokeWidth={1.5}
-                                  />
-                                  <span className="text-zinc-500">Spot:</span>
-                                  <span className="font-medium">
-                                    {att.sessionCard.campusSpot}
-                                  </span>
-                                </div>
-                                <div className="flex items-center gap-2">
-                                  <UserCheck
-                                    className="h-3.5 w-3.5 shrink-0 text-emerald-600"
-                                    strokeWidth={1.5}
-                                  />
-                                  <span className="text-zinc-500">Partner:</span>
-                                  <span className="font-medium">
-                                    {att.sessionCard.partnerName}
-                                  </span>
-                                </div>
-                              </div>
-
-                              <div className="mt-3 flex items-center gap-1.5 border-t border-[#7B1113]/10 pt-2">
-                                <a
-                                  href={buildMessengerShareHref(att.sessionCard)}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  onClick={() => playAsmrSfx("click")}
-                                  className="inline-flex flex-1 items-center justify-center gap-1 rounded-xl bg-[#0084FF] px-2 py-1.5 text-[11px] font-semibold text-white transition hover:opacity-95"
-                                >
-                                  <MessageCircle
-                                    className="h-3 w-3"
-                                    strokeWidth={1.5}
-                                  />
-                                  Messenger
-                                </a>
-                                <a
-                                  href={buildEmailShareHref(att.sessionCard)}
-                                  onClick={() => playAsmrSfx("click")}
-                                  className="inline-flex flex-1 items-center justify-center gap-1 rounded-xl bg-zinc-950 px-2 py-1.5 text-[11px] font-semibold text-white transition hover:bg-zinc-800"
-                                >
-                                  <Mail
-                                    className="h-3 w-3"
-                                    strokeWidth={1.5}
-                                  />
-                                  Email
-                                </a>
-                              </div>
-                            </div>
-                          )}
-
-                          {/* Shared HAUmeyt Post Card */}
-                          {att?.type === "shared-post" && att.sharedPost && (
-                            <div className="w-full max-w-xs overflow-hidden rounded-2xl border border-zinc-200 bg-white p-3.5 text-zinc-900 shadow-xs">
-                              <div className="mb-2 flex items-center justify-between gap-2 text-xs">
-                                <span className="inline-flex items-center gap-1.5 font-semibold text-[#7B1113]">
-                                  <Share2
-                                    aria-hidden="true"
-                                    className="h-3.5 w-3.5"
-                                    strokeWidth={1.5}
-                                  />
-                                  <span>Shared HAUmeyt Post</span>
-                                </span>
-                                {att.sharedPost.campusSpot && (
-                                  <span className="inline-flex items-center gap-1 truncate text-zinc-600">
-                                    <MapPin
-                                      aria-hidden="true"
-                                      className="h-3 w-3 shrink-0"
-                                      strokeWidth={1.5}
-                                    />
-                                    <span className="truncate">
-                                      {att.sharedPost.campusSpot}
-                                    </span>
-                                  </span>
+                            {/* Reaction Pills */}
+                            {groupedReactions.length > 0 && (
+                              <div
+                                className={cn(
+                                  "relative z-10 -mt-2 flex flex-wrap gap-1 px-1",
+                                  isMe ? "justify-end" : "justify-start"
                                 )}
+                              >
+                                {groupedReactions.map((rx) => (
+                                  <button
+                                    key={rx.emoji}
+                                    type="button"
+                                    disabled={isTemp}
+                                    onClick={() =>
+                                      void handleToggleReaction(msg.id, rx.emoji)
+                                    }
+                                    aria-label={`${rx.emoji} reaction by ${rx.names.join(", ")}. Activate to ${rx.hasMe ? "remove" : "add"}.`}
+                                    title={rx.names.join(", ")}
+                                    className={cn(
+                                      "inline-flex min-h-[24px] cursor-pointer items-center gap-1 rounded-full bg-white px-2 py-0.5 text-xs shadow-[0_2px_8px_rgba(15,15,19,0.14)] ring-1 transition hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#7B1113]",
+                                      rx.hasMe
+                                        ? "ring-[#7B1113] text-[#7B1113]"
+                                        : "ring-zinc-200 text-zinc-800"
+                                    )}
+                                  >
+                                    <span aria-hidden="true">{rx.emoji}</span>
+                                    {rx.count > 1 && (
+                                      <span className="text-[11px] font-semibold tabular-nums">
+                                        {rx.count}
+                                      </span>
+                                    )}
+                                  </button>
+                                ))}
                               </div>
+                            )}
 
-                              <p className="text-xs font-semibold text-zinc-950">
-                                {att.sharedPost.isAnonymous
-                                  ? "Anonymous Angelite"
-                                  : `${att.sharedPost.authorName} · ${att.sharedPost.authorCollege}`}
-                              </p>
-                              <p className="mt-1 line-clamp-3 text-sm leading-relaxed text-zinc-800">
-                                {att.sharedPost.content}
-                              </p>
-
-                              <div className="mt-2.5 border-t border-zinc-100 pt-2">
-                                <Link
-                                  href={`/post/${encodeURIComponent(att.sharedPost.postId)}`}
-                                  onClick={() => playAsmrSfx("click")}
-                                  className="inline-flex min-h-[36px] cursor-pointer items-center text-xs font-semibold text-[#7B1113] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
-                                >
-                                  View Post
-                                </Link>
-                              </div>
-                            </div>
-                          )}
+                            <span className="px-1 text-[11px] font-medium text-zinc-600 tabular-nums">
+                              {msg.sentAt}
+                            </span>
                           </div>
                         </div>
-
-                        <span
-                          className={cn(
-                            "mt-1 text-xs text-zinc-600",
-                            isMe ? "px-1" : "pl-10"
-                          )}
-                        >
-                          {msg.sentAt}
-                        </span>
                       </motion.div>
                     );
-                  })}
-                  <div ref={messageEndRef} />
-                </div>
+                  })
+                )}
+                <div ref={messageEndRef} />
+              </div>
 
-                {/* Quick Attachments Drawer */}
-                <AnimatePresence>
-                  {attachDrawerOpen && (
-                    <motion.div
-                      initial={{ opacity: 0, height: 0 }}
-                      animate={{ opacity: 1, height: "auto" }}
-                      exit={{ opacity: 0, height: 0 }}
-                      transition={{ duration: 0.2 }}
-                      className="overflow-hidden border-t border-zinc-200/80 bg-zinc-50/90"
+              <AnimatePresence initial={false}>
+                {sendError && (
+                  <motion.div
+                    key={sendError}
+                    role="alert"
+                    initial={
+                      prefersReducedMotion
+                        ? { opacity: 0 }
+                        : { opacity: 0, y: 6 }
+                    }
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={
+                      prefersReducedMotion
+                        ? { opacity: 0 }
+                        : { opacity: 0, y: -4 }
+                    }
+                    transition={{
+                      duration: prefersReducedMotion ? 0.15 : 0.28,
+                      ease: "easeOut",
+                    }}
+                    className="mx-3 mb-2 flex items-start justify-between gap-2 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-900 sm:mx-5"
+                  >
+                    <p className="min-w-0 flex-1 leading-relaxed">
+                      {sendError}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setSendError(null)}
+                      aria-label="Dismiss error"
+                      className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-rose-800 transition hover:bg-rose-200/70 focus-visible:outline-2 focus-visible:outline-[#7B1113]"
                     >
-                      <div className="space-y-2.5 px-3 py-3 sm:px-5">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="mr-1 text-[11px] font-semibold text-zinc-500">
-                            Quick Docs:
-                          </span>
-                          {SAMPLE_DOCS.map((doc) => (
-                            <button
-                              key={doc.id}
-                              type="button"
-                              onClick={() => handleSampleDocumentSend(doc)}
-                              className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-800 transition hover:border-[#7B1113]/40 hover:text-[#7B1113] active:scale-95"
-                            >
-                              <FileText
-                                className="h-3 w-3 text-[#7B1113]"
-                                strokeWidth={1.5}
-                              />
-                              <span>{doc.ext}</span>
-                            </button>
-                          ))}
+                      <X
+                        aria-hidden="true"
+                        className="h-3.5 w-3.5"
+                        strokeWidth={1.75}
+                      />
+                    </button>
+                  </motion.div>
+                )}
+              </AnimatePresence>
 
-                          <span className="mx-1 hidden h-3 w-px bg-zinc-300 sm:inline-block" />
-
-                          <button
-                            type="button"
-                            onClick={() => handleSampleMediaSend("image")}
-                            className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-800 transition hover:border-amber-400 hover:text-amber-800 active:scale-95"
-                          >
-                            <Camera
-                              className="h-3 w-3 text-amber-600"
-                              strokeWidth={1.5}
-                            />
-                            Campus Snap
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => handleSampleMediaSend("video")}
-                            className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-800 transition hover:border-indigo-400 hover:text-indigo-800 active:scale-95"
-                          >
-                            <Film
-                              className="h-3 w-3 text-indigo-600"
-                              strokeWidth={1.5}
-                            />
-                            Court Clip
-                          </button>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => docInputRef.current?.click()}
-                            className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100"
-                          >
-                            <Paperclip className="h-3.5 w-3.5" strokeWidth={1.5} />
-                            Upload Document
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => mediaInputRef.current?.click()}
-                            className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100"
-                          >
-                            <ImageIcon className="h-3.5 w-3.5" strokeWidth={1.5} />
-                            Upload Photo / Video
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              playAsmrSfx("click");
-                              setShareModalOpen(true);
-                            }}
-                            className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#7B1113]/30 bg-white px-3 py-1.5 text-xs font-semibold text-[#7B1113] transition hover:bg-[#7B1113]/8"
-                          >
-                            <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.5} />
-                            Session Card
-                          </button>
-                        </div>
-                      </div>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-
-                {/* Hidden Real File Inputs */}
-                <input
-                  ref={docInputRef}
-                  type="file"
-                  accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx"
-                  onChange={handleDocumentUpload}
-                  className="hidden"
-                />
+              {/* Composer (FB / IG Style with Emoji, Media, Files & Voice) */}
+              <form
+                onSubmit={(e) => void handleSendSubmit(e)}
+                className="relative shrink-0 border-t border-zinc-200 bg-white px-2.5 py-2.5 sm:px-5 sm:py-3"
+              >
+                {/* Hidden File Inputs */}
                 <input
                   ref={mediaInputRef}
                   type="file"
-                  accept="image/*,video/*"
-                  onChange={handleMediaUpload}
+                  accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/quicktime"
+                  onChange={handleFileInputChange}
                   className="hidden"
+                  tabIndex={-1}
+                />
+                <input
+                  ref={docInputRef}
+                  type="file"
+                  accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/plain"
+                  onChange={handleFileInputChange}
+                  className="hidden"
+                  tabIndex={-1}
                 />
 
-                {/* IG Direct Floating Pill Composer Bar */}
-                <footer className="bg-white px-3 py-2.5 sm:px-5 sm:py-3">
-                  <div className="flex items-center gap-1.5 rounded-full border border-zinc-300 bg-white p-1.5 pl-2 focus-within:border-zinc-500">
+                {/* Emoji Picker Popover */}
+                <div className="absolute bottom-full left-2.5 z-30 mb-2 sm:left-5">
+                  <MessageEmojiPicker
+                    open={emojiOpen}
+                    onSelect={handleEmojiSelect}
+                    onClose={() => setEmojiOpen(false)}
+                    anchorRef={emojiBtnRef}
+                  />
+                </div>
+
+                {/* Reply Banner Strip */}
+                {replyingTo && (
+                  <div className="mb-2 flex items-center gap-2.5 rounded-2xl border border-zinc-200 border-l-4 border-l-[#7B1113] bg-zinc-50 px-3 py-2">
+                    <Reply
+                      aria-hidden="true"
+                      className="h-4 w-4 shrink-0 text-[#7B1113]"
+                      strokeWidth={1.75}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-xs font-semibold text-zinc-950">
+                        Replying to{" "}
+                        {replyingTo.isMe ? "yourself" : replyingTo.senderName}
+                      </p>
+                      <p className="truncate text-xs text-zinc-700">
+                        {replyingTo.text}
+                      </p>
+                    </div>
                     <button
+                      type="button"
+                      onClick={() => setReplyingTo(null)}
+                      aria-label="Cancel reply"
+                      className="flex min-h-[38px] min-w-[38px] shrink-0 cursor-pointer items-center justify-center rounded-full text-zinc-700 transition hover:bg-zinc-200 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-[#7B1113]"
+                    >
+                      <X aria-hidden="true" className="h-4 w-4" strokeWidth={1.75} />
+                    </button>
+                  </div>
+                )}
+
+                {/* Staged Attachment Preview Strip */}
+                {stagedAttachment && (
+                  <div className="mb-2 flex items-center gap-2.5 rounded-2xl border border-zinc-300 bg-zinc-50 p-2">
+                    {stagedAttachment.type === "image" &&
+                    stagedAttachment.previewUrl ? (
+                      /* eslint-disable-next-line @next/next/no-img-element */
+                      <img
+                        src={stagedAttachment.previewUrl}
+                        alt={stagedAttachment.name}
+                        className="h-12 w-12 shrink-0 rounded-xl object-cover"
+                      />
+                    ) : stagedAttachment.type === "video" &&
+                      stagedAttachment.previewUrl ? (
+                      <video
+                        src={stagedAttachment.previewUrl}
+                        muted
+                        playsInline
+                        preload="metadata"
+                        className="h-12 w-12 shrink-0 rounded-xl bg-black object-cover"
+                      />
+                    ) : (
+                      <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-white text-[#7B1113] ring-1 ring-zinc-200">
+                        <FileText
+                          aria-hidden="true"
+                          className="h-5 w-5"
+                          strokeWidth={1.6}
+                        />
+                      </span>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-xs font-semibold text-zinc-950">
+                        {stagedAttachment.name}
+                      </p>
+                      <p className="text-[11px] text-zinc-700 tabular-nums">
+                        {uploadProgress !== null
+                          ? `Uploading ${uploadProgress}%`
+                          : stagedAttachment.sizeLabel}
+                      </p>
+                      {uploadProgress !== null && (
+                        <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-zinc-200">
+                          <div
+                            style={{ width: `${uploadProgress}%` }}
+                            className="h-full rounded-full bg-[#7B1113] transition-[width] duration-150"
+                          />
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={sending}
+                      onClick={clearStagedAttachment}
+                      aria-label="Remove attachment"
+                      className="flex min-h-[38px] min-w-[38px] shrink-0 cursor-pointer items-center justify-center rounded-full text-zinc-700 transition hover:bg-zinc-200 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-[#7B1113] disabled:opacity-50"
+                    >
+                      <X aria-hidden="true" className="h-4 w-4" strokeWidth={1.75} />
+                    </button>
+                  </div>
+                )}
+
+                {voiceState === "recording" ? (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className="flex min-h-[50px] items-center gap-2 rounded-full border border-[#7B1113]/40 bg-[#7B1113]/[0.05] px-2 py-1"
+                  >
+                    <button
+                      type="button"
+                      onClick={cancelVoiceRecording}
+                      aria-label="Cancel voice recording"
+                      className="flex h-[40px] w-[40px] shrink-0 cursor-pointer items-center justify-center rounded-full text-zinc-700 transition hover:bg-rose-100 hover:text-rose-800 focus-visible:outline-2 focus-visible:outline-[#7B1113]"
+                    >
+                      <Trash2 aria-hidden="true" className="h-4.5 w-4.5" strokeWidth={1.6} />
+                    </button>
+
+                    <span
+                      aria-hidden="true"
+                      className="h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-rose-600"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="flex h-7 min-w-0 flex-1 items-center justify-center gap-[3px] overflow-hidden px-1"
+                    >
+                      {waveformLevels.map((lvl, idx) => (
+                        <span
+                          key={idx}
+                          style={{ height: `${lvl}%` }}
+                          className="w-[3px] rounded-full bg-[#7B1113] transition-[height] duration-75"
+                        />
+                      ))}
+                    </div>
+                    <span className="shrink-0 px-1 text-xs font-semibold text-zinc-900 tabular-nums">
+                      {formatDurationLabel(recordingSeconds)}
+                    </span>
+
+                    <button
+                      type="button"
+                      onClick={() => finishVoiceRecording("preview")}
+                      aria-label="Stop and preview voice message"
+                      className="flex h-[40px] w-[40px] shrink-0 cursor-pointer items-center justify-center rounded-full border border-zinc-400 bg-white text-zinc-900 transition hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-[#7B1113]"
+                    >
+                      <Square aria-hidden="true" className="h-3.5 w-3.5 fill-current" strokeWidth={1.75} />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => finishVoiceRecording("send")}
+                      aria-label="Send voice message"
+                      className="inline-flex h-[40px] min-w-[42px] shrink-0 cursor-pointer items-center justify-center rounded-full bg-[#7B1113] px-3.5 text-white transition hover:bg-[#5E0D0F] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                    >
+                      <Send aria-hidden="true" className="h-4 w-4" strokeWidth={1.6} />
+                    </button>
+                  </div>
+                ) : voiceState === "preview" && voicePreview ? (
+                  <div className="flex min-h-[50px] items-center gap-2 rounded-full border border-zinc-400 bg-zinc-50 px-2 py-1">
+                    <audio
+                      ref={previewAudioRef}
+                      src={voicePreview.url}
+                      onEnded={() => setIsPreviewPlaying(false)}
+                      onPause={() => setIsPreviewPlaying(false)}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      disabled={sending}
+                      onClick={clearVoicePreview}
+                      aria-label="Discard voice message"
+                      className="flex h-[40px] w-[40px] shrink-0 cursor-pointer items-center justify-center rounded-full text-zinc-700 transition hover:bg-rose-100 hover:text-rose-800 focus-visible:outline-2 focus-visible:outline-[#7B1113] disabled:opacity-50"
+                    >
+                      <Trash2 aria-hidden="true" className="h-4.5 w-4.5" strokeWidth={1.6} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void toggleVoicePreviewPlay()}
+                      aria-label={
+                        isPreviewPlaying
+                          ? "Pause voice preview"
+                          : "Play voice preview"
+                      }
+                      className="flex h-[40px] w-[40px] shrink-0 cursor-pointer items-center justify-center rounded-full bg-white text-[#7B1113] ring-1 ring-zinc-300 transition hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-[#7B1113]"
+                    >
+                      {isPreviewPlaying ? (
+                        <Pause aria-hidden="true" className="h-4 w-4 fill-current" strokeWidth={1.75} />
+                      ) : (
+                        <Play aria-hidden="true" className="ml-0.5 h-4 w-4 fill-current" strokeWidth={1.75} />
+                      )}
+                    </button>
+                    <div className="min-w-0 flex-1 px-1">
+                      <p className="truncate text-xs font-semibold text-zinc-950">
+                        Voice message ready
+                      </p>
+                      <p className="text-[11px] text-zinc-700 tabular-nums">
+                        {uploadProgress !== null
+                          ? `Uploading ${uploadProgress}%`
+                          : formatDurationLabel(voicePreview.durationSec)}
+                      </p>
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={sending}
+                      aria-label="Send voice message"
+                      className="inline-flex h-[40px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full bg-[#7B1113] px-4 text-xs font-semibold text-white transition hover:bg-[#5E0D0F] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] disabled:opacity-50"
+                    >
+                      {sending ? (
+                        <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" strokeWidth={1.75} />
+                      ) : (
+                        <Send aria-hidden="true" className="h-4 w-4" strokeWidth={1.6} />
+                      )}
+                      <span>Send</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-0.5 rounded-full border border-zinc-400 bg-white p-1 focus-within:border-[#7B1113] focus-within:ring-2 focus-within:ring-[#7B1113]/15 sm:gap-1">
+                    {/* Emoji Picker Toggle */}
+                    <button
+                      ref={emojiBtnRef}
                       type="button"
                       onClick={() => {
                         playAsmrSfx("tap");
-                        mediaInputRef.current?.click();
+                        setEmojiOpen((prev) => !prev);
                       }}
-                      aria-label="Send photo or video"
-                      className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[#7B1113] text-white transition hover:bg-[#610d0f] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                      aria-label="Choose an emoji"
+                      aria-expanded={emojiOpen}
+                      className={cn(
+                        "flex h-[40px] w-[40px] shrink-0 cursor-pointer items-center justify-center rounded-full transition focus-visible:outline-2 focus-visible:outline-[#7B1113]",
+                        emojiOpen
+                          ? "bg-[#7B1113]/10 text-[#7B1113]"
+                          : "text-zinc-700 hover:bg-zinc-100 hover:text-zinc-950"
+                      )}
                     >
-                      <Camera aria-hidden="true" className="h-4 w-4" strokeWidth={1.5} />
+                      <Smile aria-hidden="true" className="h-5 w-5" strokeWidth={1.6} />
                     </button>
 
                     <input
+                      ref={composerInputRef}
                       type="text"
-                      aria-label={`Message ${activeThread.participantName}`}
+                      maxLength={1000}
+                      aria-label={`Message ${selectedParticipant.name}`}
                       value={draftText}
                       onChange={(e) => setDraftText(e.target.value)}
-                      onKeyDown={handleComposerKeyDown}
-                      placeholder="Message..."
-                      className="min-w-0 flex-1 bg-transparent px-2 py-1.5 text-base text-zinc-950 placeholder:text-zinc-500 outline-none sm:text-sm"
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape" && !emojiOpen && replyingTo) {
+                          e.preventDefault();
+                          setReplyingTo(null);
+                        }
+                      }}
+                      onPaste={handleComposerPaste}
+                      placeholder={`Message ${selectedParticipant.name.split(" ")[0]}...`}
+                      className="min-h-[40px] min-w-0 flex-1 bg-transparent px-1 text-base text-zinc-950 placeholder:text-zinc-600 outline-none sm:text-sm"
                     />
 
-                    {draftText.trim() ? (
-                      <button
-                        type="button"
-                        onClick={handleSendText}
-                        aria-label="Send message"
-                        className="inline-flex min-h-[38px] shrink-0 cursor-pointer items-center gap-1 rounded-full bg-[#7B1113] px-4 text-xs font-semibold text-white transition hover:bg-[#610d0f] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
-                      >
-                        <span>Send</span>
-                      </button>
-                    ) : (
+                    {!draftText.trim() && !stagedAttachment ? (
                       <div className="flex shrink-0 items-center gap-0.5 pr-0.5">
                         <button
                           type="button"
-                          onClick={() => {
-                            playAsmrSfx("tap");
-                            setAttachDrawerOpen((prev) => !prev);
-                          }}
-                          aria-expanded={attachDrawerOpen}
-                          aria-label="Toggle attachments drawer"
-                          className={cn(
-                            "inline-flex min-h-[38px] min-w-[38px] cursor-pointer items-center justify-center rounded-full transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]",
-                            attachDrawerOpen
-                              ? "bg-[#7B1113]/10 text-[#7B1113]"
-                              : "text-zinc-800 hover:bg-zinc-100"
-                          )}
+                          disabled={sending}
+                          onClick={() => void startVoiceRecording()}
+                          aria-label="Record voice message"
+                          title="Voice message"
+                          className="flex h-[40px] w-[40px] cursor-pointer items-center justify-center rounded-full text-zinc-700 transition hover:bg-zinc-100 hover:text-[#7B1113] focus-visible:outline-2 focus-visible:outline-[#7B1113] disabled:opacity-50"
                         >
-                          <Paperclip aria-hidden="true" className="h-4.5 w-4.5" strokeWidth={1.5} />
+                          <Mic aria-hidden="true" className="h-5 w-5" strokeWidth={1.6} />
                         </button>
-
                         <button
                           type="button"
+                          disabled={sending}
                           onClick={() => mediaInputRef.current?.click()}
-                          aria-label="Attach photo from gallery"
-                          className="inline-flex min-h-[38px] min-w-[38px] cursor-pointer items-center justify-center rounded-full text-zinc-800 transition hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                          aria-label="Attach photo or video"
+                          title="Photo or video"
+                          className="flex h-[40px] w-[40px] cursor-pointer items-center justify-center rounded-full text-zinc-700 transition hover:bg-zinc-100 hover:text-[#7B1113] focus-visible:outline-2 focus-visible:outline-[#7B1113] disabled:opacity-50"
                         >
-                          <ImageIcon aria-hidden="true" className="h-4.5 w-4.5" strokeWidth={1.5} />
+                          <ImagePlus aria-hidden="true" className="h-5 w-5" strokeWidth={1.6} />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={sending}
+                          onClick={() => docInputRef.current?.click()}
+                          aria-label="Attach document"
+                          title="Document"
+                          className="flex h-[40px] w-[40px] cursor-pointer items-center justify-center rounded-full text-zinc-700 transition hover:bg-zinc-100 hover:text-[#7B1113] focus-visible:outline-2 focus-visible:outline-[#7B1113] disabled:opacity-50"
+                        >
+                          <Paperclip aria-hidden="true" className="h-5 w-5" strokeWidth={1.6} />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={sending}
+                          onClick={() => void handleQuickHeart()}
+                          aria-label="Send heart"
+                          title="Send heart"
+                          className="hidden h-[40px] w-[40px] cursor-pointer items-center justify-center rounded-full text-[#7B1113] transition hover:bg-[#7B1113]/10 focus-visible:outline-2 focus-visible:outline-[#7B1113] disabled:opacity-50 sm:inline-flex"
+                        >
+                          <Heart aria-hidden="true" className="h-5 w-5" strokeWidth={1.75} />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex shrink-0 items-center gap-1">
+                        {!stagedAttachment && (
+                          <button
+                            type="button"
+                            disabled={sending}
+                            onClick={() => mediaInputRef.current?.click()}
+                            aria-label="Attach photo or video"
+                            title="Photo or video"
+                            className="flex h-[40px] w-[40px] cursor-pointer items-center justify-center rounded-full text-zinc-700 transition hover:bg-zinc-100 hover:text-[#7B1113] focus-visible:outline-2 focus-visible:outline-[#7B1113] disabled:opacity-50"
+                          >
+                            <ImagePlus aria-hidden="true" className="h-5 w-5" strokeWidth={1.6} />
+                          </button>
+                        )}
+                        <button
+                          type="submit"
+                          disabled={sending}
+                          aria-label="Send message"
+                          className="inline-flex min-h-[40px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full bg-[#7B1113] px-4 text-xs font-semibold text-white transition hover:bg-[#5E0D0F] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {sending ? (
+                            <Loader2
+                              aria-hidden="true"
+                              className="h-4 w-4 animate-spin"
+                              strokeWidth={1.75}
+                            />
+                          ) : (
+                            <Send aria-hidden="true" className="h-4 w-4" strokeWidth={1.5} />
+                          )}
+                          <span>Send</span>
                         </button>
                       </div>
                     )}
                   </div>
-                </footer>
-              </motion.div>
-            </AnimatePresence>
-          ) : null}
+                )}
+              </form>
+            </div>
+          ) : (
+            <div className="flex h-full flex-col items-center justify-center px-6 text-center">
+              <EmptyChatsSvg className="h-28 w-28 text-zinc-900" />
+              <p className="mt-4 text-lg font-bold tracking-tight text-zinc-950">
+                {threads.length === 0
+                  ? "you don't have any chats yet"
+                  : "Select a conversation"}
+              </p>
+              <p className="mt-1.5 max-w-sm text-sm leading-relaxed text-zinc-700">
+                {threads.length === 0
+                  ? "Search someone you follow or who follows you to start a real conversation on HAUmeyt."
+                  : "Choose a chat from the left or search your following and followers to message someone new."}
+              </p>
+            </div>
+          )}
         </section>
       </div>
 
-      {/* Share Session Details Modal (key ensures prefill resets per participant) */}
-      {activeThread && (
-        <SessionShareModal
-          key={`${activeThread.id}-${shareModalOpen ? "open" : "closed"}`}
-          open={shareModalOpen}
-          onClose={() => setShareModalOpen(false)}
-          defaultPartnerName={activeThread.participantName}
-          onSendToChat={handleSendSessionCard}
-        />
-      )}
-
-      {/* Document Preview Modal */}
-      <AnimatePresence>
-        {previewDoc && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={() => setPreviewDoc(null)}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/50 p-4 backdrop-blur-sm"
-          >
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 12 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 12 }}
-              onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-md rounded-3xl border border-zinc-200 bg-white p-5 shadow-2xl"
-            >
-              <div className="mb-4 flex items-start justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#7B1113]/10 text-[#7B1113]">
-                    <FileText className="h-5 w-5" strokeWidth={1.5} />
-                  </span>
-                  <div className="min-w-0">
-                    <h3 className="truncate text-sm font-bold text-zinc-950">
-                      {previewDoc.name}
-                    </h3>
-                    <p className="text-xs text-zinc-500">
-                      {previewDoc.mimeLabel ?? "Document"} •{" "}
-                      {previewDoc.sizeLabel ?? "1.2 MB"}
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setPreviewDoc(null)}
-                  aria-label="Close preview"
-                  className="rounded-full p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-900"
-                >
-                  <X className="h-4 w-4" strokeWidth={1.5} />
-                </button>
-              </div>
-
-              <div className="rounded-2xl border border-zinc-200 bg-zinc-50 p-4 text-xs leading-relaxed text-zinc-700">
-                <p className="mb-2 font-semibold text-zinc-900">
-                  HAUmeyt Verified File Preview
-                </p>
-                <p>
-                  {SAMPLE_DOCS.find((d) => d.name === previewDoc.name)
-                    ?.previewSummary ??
-                    "This academic document was scanned and verified for Holy Angel University peer sharing. Click Download below to save a local copy."}
-                </p>
-              </div>
-
-              <div className="mt-4 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setPreviewDoc(null)}
-                  className="rounded-xl border border-zinc-200 px-3.5 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
-                >
-                  Close
-                </button>
-                {previewDoc.previewUrl ? (
-                  <a
-                    href={previewDoc.previewUrl}
-                    download={previewDoc.name}
-                    onClick={() => playAsmrSfx("select")}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#7B1113] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#610d0f]"
-                  >
-                    <Download className="h-3.5 w-3.5" strokeWidth={1.5} />
-                    Download File
-                  </a>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      playAsmrSfx("select");
-                      triggerSampleDocDownload(previewDoc);
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#7B1113] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#610d0f]"
-                  >
-                    <Download className="h-3.5 w-3.5" strokeWidth={1.5} />
-                    Download File
-                  </button>
-                )}
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* Image Lightbox Modal */}
-      <AnimatePresence>
-        {previewImage && previewImage.previewUrl && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={() => setPreviewImage(null)}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/80 p-4 backdrop-blur-md"
-          >
-            <motion.div
-              initial={{ opacity: 0, scale: 0.94 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.94 }}
-              onClick={(e) => e.stopPropagation()}
-              className="relative w-full max-w-2xl overflow-hidden rounded-3xl bg-zinc-900 shadow-2xl"
-            >
-              <button
-                type="button"
-                onClick={() => setPreviewImage(null)}
-                aria-label="Close image preview"
-                className="absolute top-3 right-3 z-10 rounded-full bg-black/50 p-2 text-white transition hover:bg-black/75"
+      {/* Your Campus Note Modal (WCAG Focus-Trapped) */}
+      {typeof document !== "undefined" &&
+        createPortal(
+          <AnimatePresence>
+            {noteModalOpen && (
+              <motion.div
+                initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                onClick={() => {
+                  setNoteModalOpen(false);
+                  window.requestAnimationFrame(() =>
+                    myNoteTriggerRef.current?.focus()
+                  );
+                }}
+                className="fixed inset-0 z-[75] flex items-end justify-center bg-zinc-950/55 p-3 backdrop-blur-xs sm:items-center sm:p-4"
               >
-                <X className="h-4 w-4" strokeWidth={1.5} />
-              </button>
-              <div className="relative h-80 w-full sm:h-[440px]">
-                <Image
-                  src={previewImage.previewUrl}
-                  alt={previewImage.name}
-                  fill
-                  unoptimized
-                  className="object-contain"
-                />
-              </div>
-              <div className="flex items-center justify-between border-t border-white/10 px-4 py-3 text-xs text-zinc-200">
-                <span className="truncate font-medium">{previewImage.name}</span>
-                <span className="text-zinc-400">
-                  {previewImage.sizeLabel ?? "Campus Snap"}
-                </span>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* Voice & Video Call Overlay */}
-      <AnimatePresence>
-        {activeCall && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/85 p-4 backdrop-blur-xl"
-          >
-            <motion.div
-              initial={{ opacity: 0, scale: 0.94, y: 18 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.94, y: 18 }}
-              transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
-              className="relative flex w-full max-w-md flex-col justify-between overflow-hidden rounded-[2rem] border border-white/15 bg-gradient-to-b from-zinc-900 via-zinc-950 to-black p-6 text-white shadow-2xl"
-            >
-              {/* Ambient Maroon Glow */}
-              <div className="pointer-events-none absolute -top-24 left-1/2 h-56 w-56 -translate-x-1/2 rounded-full bg-[#7B1113]/40 blur-3xl" />
-
-              {/* Top Status Bar */}
-              <div className="relative z-10 flex items-center justify-between">
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-3 py-1 text-[11px] font-medium text-zinc-200">
-                  {activeCall.kind === "video" ? (
-                    <Video className="h-3.5 w-3.5 text-amber-300" strokeWidth={1.5} />
-                  ) : (
-                    <Phone className="h-3.5 w-3.5 text-emerald-400" strokeWidth={1.5} />
-                  )}
-                  {activeCall.kind === "video" ? "HAU Video Call" : "HAU Voice Call"}
-                </span>
-
-                <span
-                  className={cn(
-                    "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium tabular-nums",
-                    callPhase === "connected"
-                      ? "bg-emerald-500/20 text-emerald-300"
-                      : "bg-amber-500/20 text-amber-200"
-                  )}
+                <motion.form
+                  ref={noteModalRef}
+                  role="dialog"
+                  aria-modal="true"
+                  aria-labelledby="campus-note-modal-title"
+                  onSubmit={(e) => void handleSaveNote(e)}
+                  initial={
+                    prefersReducedMotion
+                      ? { opacity: 1 }
+                      : { opacity: 0, scale: 0.96, y: 12 }
+                  }
+                  animate={{ opacity: 1, scale: 1, y: 0 }}
+                  exit={{ opacity: 0, scale: 0.96, y: 10 }}
+                  onClick={(e) => e.stopPropagation()}
+                  className="w-full max-w-sm rounded-3xl border border-zinc-300 bg-white p-5 shadow-2xl"
                 >
-                  <span
-                    className={cn(
-                      "h-1.5 w-1.5 rounded-full",
-                      callPhase === "connected"
-                        ? "animate-pulse bg-emerald-400"
-                        : "animate-ping bg-amber-300"
-                    )}
+                  <div className="flex items-center justify-between">
+                    <h2
+                      id="campus-note-modal-title"
+                      className="text-base font-bold text-zinc-950"
+                    >
+                      Campus Note
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNoteModalOpen(false);
+                        window.requestAnimationFrame(() =>
+                          myNoteTriggerRef.current?.focus()
+                        );
+                      }}
+                      aria-label="Close note dialog"
+                      className="flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full border border-zinc-400/80 text-zinc-900 transition hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                    >
+                      <X aria-hidden="true" className="h-4 w-4" strokeWidth={1.75} />
+                    </button>
+                  </div>
+
+                  <p className="mt-1 text-xs text-zinc-700">
+                    Share a short status visible to your following and followers
+                    for 24 hours.
+                  </p>
+
+                  {/* Live IG Thought-Bubble Preview */}
+                  {(() => {
+                    const previewTheme = NOTE_THEME_MAP[noteThemeDraft];
+                    return (
+                      <div
+                        aria-label="Live note preview"
+                        className="mt-4 flex flex-col items-center justify-center rounded-2xl border border-zinc-200 bg-[#FAFAFB] px-4 py-5"
+                      >
+                        <div className="relative flex flex-col items-center">
+                          <div className="relative z-10 -mb-3">
+                            <NoteCloudBubble
+                              text={noteDraft.trim() || "Share a thought..."}
+                              theme={previewTheme}
+                              size="preview"
+                              isPlaceholder={!noteDraft.trim()}
+                            />
+                          </div>
+                          <Image
+                            src={currentUser.avatarUrl}
+                            alt=""
+                            aria-hidden="true"
+                            width={80}
+                            height={80}
+                            unoptimized={shouldUnoptimizeImage(
+                              currentUser.avatarUrl
+                            )}
+                            className="h-20 w-20 rounded-full border-2 border-white object-cover shadow-md ring-1 ring-zinc-300"
+                          />
+                        </div>
+                        <span className="mt-2 text-xs font-semibold text-zinc-700">
+                          {currentUser.handle}
+                        </span>
+                      </div>
+                    );
+                  })()}
+
+                  {/* Note Input */}
+                  <label htmlFor="campus-note-input" className="sr-only">
+                    Campus note text
+                  </label>
+                  <input
+                    id="campus-note-input"
+                    ref={noteInputRef}
+                    type="text"
+                    maxLength={60}
+                    value={noteDraft}
+                    onChange={(e) => setNoteDraft(e.target.value)}
+                    placeholder="e.g. Studying at Library 3F..."
+                    className="mt-4 min-h-[44px] w-full rounded-2xl border border-zinc-400 bg-white px-3.5 py-2 text-base text-zinc-950 placeholder:text-zinc-600 outline-none focus:border-[#7B1113] focus:ring-2 focus:ring-[#7B1113]/15 sm:text-sm"
                   />
-                  {callPhase === "connected"
-                    ? formatDuration(callSeconds)
-                    : "Calling..."}
-                </span>
-              </div>
+                  <div className="mt-1.5 flex items-center justify-between text-xs text-zinc-700 tabular-nums">
+                    <span>Visible for 24 hours</span>
+                    <span>{noteDraft.length}/60</span>
+                  </div>
 
-              {/* Center Call Stage */}
-              <div className="relative z-10 my-8 flex flex-col items-center text-center">
-                {activeCall.kind === "video" && callPhase === "connected" ? (
-                  <div className="relative mb-5 flex h-56 w-full items-center justify-center overflow-hidden rounded-3xl border border-white/15 bg-gradient-to-br from-[#7B1113]/50 via-zinc-800 to-zinc-900">
-                    <div className="flex flex-col items-center gap-2">
+                  {/* Accessible Bubble Color Picker */}
+                  <div className="mt-3.5">
+                    <span className="mb-1.5 block text-xs font-semibold text-zinc-800">
+                      Bubble color
+                    </span>
+                    <div
+                      role="radiogroup"
+                      aria-label="Choose note bubble color"
+                      className="flex flex-wrap items-center justify-between gap-0.5"
+                    >
+                      {NOTE_THEMES.map((theme) => {
+                        const selected = noteThemeDraft === theme.id;
+                        return (
+                          <button
+                            key={theme.id}
+                            type="button"
+                            role="radio"
+                            aria-checked={selected}
+                            aria-label={theme.label}
+                            title={theme.label}
+                            onClick={() => {
+                              playAsmrSfx("tap");
+                              setNoteThemeDraft(theme.id);
+                            }}
+                            className="flex h-11 w-11 min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full transition hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#7B1113]"
+                          >
+                            <span
+                              className={cn(
+                                "flex h-8 w-8 items-center justify-center rounded-full border-2 shadow-2xs transition-transform",
+                                theme.swatch,
+                                selected && "scale-110 ring-2 ring-[#7B1113] ring-offset-2"
+                              )}
+                            >
+                              {selected && (
+                                <Check
+                                  aria-hidden="true"
+                                  className={cn("h-4 w-4", theme.check)}
+                                  strokeWidth={2.25}
+                                />
+                              )}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <AnimatePresence initial={false}>
+                    {noteError && (
+                      <motion.p
+                        key={noteError}
+                        role="alert"
+                        initial={
+                          prefersReducedMotion
+                            ? { opacity: 0 }
+                            : { opacity: 0, y: 6 }
+                        }
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={
+                          prefersReducedMotion
+                            ? { opacity: 0 }
+                            : { opacity: 0, y: -4 }
+                        }
+                        transition={{
+                          duration: prefersReducedMotion ? 0.15 : 0.28,
+                          ease: "easeOut",
+                        }}
+                        className="mt-2 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-900"
+                      >
+                        {noteError}
+                      </motion.p>
+                    )}
+                  </AnimatePresence>
+
+                  <div className="mt-4 flex items-center justify-end gap-2">
+                    {myNote && (
+                      <button
+                        type="button"
+                        disabled={savingNote}
+                        onClick={() => void handleClearNote()}
+                        className="min-h-[44px] cursor-pointer rounded-full border border-zinc-500 px-4 py-2 text-xs font-semibold text-zinc-900 transition hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] disabled:opacity-60"
+                      >
+                        Clear
+                      </button>
+                    )}
+                    <button
+                      type="submit"
+                      disabled={savingNote}
+                      className="min-h-[44px] cursor-pointer rounded-full bg-[#7B1113] px-5 py-2 text-xs font-semibold text-white transition hover:bg-[#5E0D0F] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] disabled:opacity-60"
+                    >
+                      {savingNote ? "Saving..." : "Share Note"}
+                    </button>
+                  </div>
+                </motion.form>
+              </motion.div>
+            )}
+          </AnimatePresence>,
+          document.body
+        )}
+
+      {/* View Classmate Note & Quick Reply Modal */}
+      {typeof document !== "undefined" &&
+        createPortal(
+          <AnimatePresence>
+            {selectedNote && (
+              <motion.div
+                initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                onClick={() => {
+                  setSelectedNote(null);
+                  setNoteReplyDraft("");
+                  window.requestAnimationFrame(() =>
+                    viewNoteTriggerRef.current?.focus()
+                  );
+                }}
+                className="fixed inset-0 z-[75] flex items-end justify-center bg-zinc-950/55 p-3 backdrop-blur-xs sm:items-center sm:p-4"
+              >
+                <motion.div
+                  ref={viewNoteModalRef}
+                  role="dialog"
+                  aria-modal="true"
+                  aria-labelledby="view-note-modal-title"
+                  initial={
+                    prefersReducedMotion
+                      ? { opacity: 1 }
+                      : { opacity: 0, scale: 0.96, y: 12 }
+                  }
+                  animate={{ opacity: 1, scale: 1, y: 0 }}
+                  exit={{ opacity: 0, scale: 0.96, y: 10 }}
+                  onClick={(e) => e.stopPropagation()}
+                  className="w-full max-w-sm rounded-3xl border border-zinc-300 bg-white p-5 shadow-2xl"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <Link
+                      href={profileHrefFromHandle(selectedNote.handle)}
+                      onClick={() => setSelectedNote(null)}
+                      className="flex min-w-0 items-center gap-2.5 rounded-full pr-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                    >
                       <Image
-                        src={activeCall.participantAvatar}
-                        alt={activeCall.participantName}
-                        width={84}
-                        height={84}
-                        unoptimized
-                        className="h-20 w-20 rounded-full border-2 border-white/30 object-cover shadow-lg"
+                        src={selectedNote.avatarUrl}
+                        alt={selectedNote.authorName}
+                        width={44}
+                        height={44}
+                        unoptimized={shouldUnoptimizeImage(
+                          selectedNote.avatarUrl
+                        )}
+                        className="h-11 w-11 shrink-0 rounded-full border border-zinc-300 object-cover"
                       />
-                      <span className="rounded-full bg-black/45 px-2.5 py-0.5 text-[11px] text-zinc-200">
-                        HD Campus Stream
-                      </span>
-                    </div>
+                      <div className="min-w-0">
+                        <h2
+                          id="view-note-modal-title"
+                          className="truncate text-sm font-bold text-zinc-950 hover:underline"
+                        >
+                          {selectedNote.authorName}
+                        </h2>
+                        <p className="truncate text-xs font-medium text-zinc-700">
+                          {selectedNote.handle} · {selectedNote.college}
+                        </p>
+                      </div>
+                    </Link>
 
-                    {/* Self-view Picture-in-Picture */}
-                    <div className="absolute right-3 bottom-3 flex h-20 w-16 flex-col items-center justify-center overflow-hidden rounded-2xl border border-white/25 bg-zinc-900/90 shadow-lg">
-                      {cameraOff ? (
-                        <VideoOff
-                          className="h-4 w-4 text-zinc-400"
-                          strokeWidth={1.5}
-                        />
-                      ) : (
-                        <Image
-                          src={currentUser.avatarUrl}
-                          alt="Your camera"
-                          width={64}
-                          height={80}
-                          unoptimized
-                          className="h-full w-full object-cover"
-                        />
-                      )}
-                      <span className="absolute bottom-1 rounded bg-black/60 px-1 text-[9px] text-white">
-                        You
-                      </span>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="relative mb-5 flex items-center justify-center">
-                    <motion.span
-                      animate={{
-                        scale: [1, 1.22, 1],
-                        opacity: [0.45, 0.12, 0.45],
+                    <button
+                      ref={viewNoteCloseRef}
+                      type="button"
+                      onClick={() => {
+                        setSelectedNote(null);
+                        setNoteReplyDraft("");
+                        window.requestAnimationFrame(() =>
+                          viewNoteTriggerRef.current?.focus()
+                        );
                       }}
-                      transition={{
-                        duration: 2.2,
-                        repeat: Infinity,
-                        ease: "easeInOut",
-                      }}
-                      className="absolute h-32 w-32 rounded-full bg-[#7B1113]/50"
-                    />
-                    <Image
-                      src={activeCall.participantAvatar}
-                      alt={activeCall.participantName}
-                      width={104}
-                      height={104}
-                      unoptimized
-                      className="relative h-24 w-24 rounded-full border-2 border-white/25 object-cover shadow-xl"
-                    />
+                      aria-label="Close note"
+                      className="flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-full border border-zinc-400/80 text-zinc-900 transition hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                    >
+                      <X aria-hidden="true" className="h-4 w-4" strokeWidth={1.75} />
+                    </button>
                   </div>
-                )}
 
-                <h3 className="text-xl font-bold tracking-tight text-white">
-                  {activeCall.participantName}
-                </h3>
-                <p className="mt-0.5 text-xs text-zinc-400">
-                  {activeCall.participantHandle} • {activeCall.participantCollege}
-                </p>
-                <p className="mt-2 text-xs font-medium text-zinc-300">
-                  {callPhase === "calling"
-                    ? "Ringing verified HAU peer..."
-                    : micMuted
-                      ? "Connected • Microphone muted"
-                      : "Connected • Encrypted peer audio"}
-                </p>
-              </div>
-
-              {/* Call Controls */}
-              <div className="relative z-10 flex items-center justify-center gap-3.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    playAsmrSfx("tap");
-                    setMicMuted((prev) => !prev);
-                  }}
-                  aria-label={micMuted ? "Unmute microphone" : "Mute microphone"}
-                  className={cn(
-                    "flex h-12 w-12 items-center justify-center rounded-full border transition active:scale-95",
-                    micMuted
-                      ? "border-rose-400/50 bg-rose-500/20 text-rose-200"
-                      : "border-white/15 bg-white/10 text-white hover:bg-white/20"
-                  )}
-                >
-                  {micMuted ? (
-                    <MicOff className="h-5 w-5" strokeWidth={1.5} />
-                  ) : (
-                    <Mic className="h-5 w-5" strokeWidth={1.5} />
-                  )}
-                </button>
-
-                {activeCall.kind === "video" && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      playAsmrSfx("tap");
-                      setCameraOff((prev) => !prev);
-                    }}
-                    aria-label={cameraOff ? "Turn camera on" : "Turn camera off"}
+                  <p
                     className={cn(
-                      "flex h-12 w-12 items-center justify-center rounded-full border transition active:scale-95",
-                      cameraOff
-                        ? "border-rose-400/50 bg-rose-500/20 text-rose-200"
-                        : "border-white/15 bg-white/10 text-white hover:bg-white/20"
+                      "mt-4 rounded-[22px] px-4 py-3.5 text-base font-medium leading-relaxed",
+                      (NOTE_THEME_MAP[selectedNote.theme] ?? NOTE_THEME_MAP.classic)
+                        .bubble
                     )}
                   >
-                    {cameraOff ? (
-                      <VideoOff className="h-5 w-5" strokeWidth={1.5} />
-                    ) : (
-                      <Video className="h-5 w-5" strokeWidth={1.5} />
-                    )}
-                  </button>
-                )}
+                    {selectedNote.body}
+                  </p>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    playAsmrSfx("tap");
-                    setSpeakerOn((prev) => !prev);
-                  }}
-                  aria-label={speakerOn ? "Mute speaker" : "Enable speaker"}
-                  className={cn(
-                    "flex h-12 w-12 items-center justify-center rounded-full border transition active:scale-95",
-                    !speakerOn
-                      ? "border-amber-400/50 bg-amber-500/20 text-amber-200"
-                      : "border-white/15 bg-white/10 text-white hover:bg-white/20"
-                  )}
-                >
-                  {speakerOn ? (
-                    <Volume2 className="h-5 w-5" strokeWidth={1.5} />
-                  ) : (
-                    <VolumeX className="h-5 w-5" strokeWidth={1.5} />
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={endCall}
-                  aria-label="End call"
-                  className="flex h-12 w-14 items-center justify-center rounded-full bg-rose-600 text-white shadow-lg transition hover:bg-rose-500 active:scale-95"
-                >
-                  <PhoneOff className="h-5 w-5" strokeWidth={1.5} />
-                </button>
-              </div>
-
-              {callPhase === "connected" && (
-                <div className="relative z-10 mt-4 flex items-center justify-center gap-1.5 text-[11px] text-emerald-300/90">
-                  <Check className="h-3.5 w-3.5" strokeWidth={1.5} />
-                  <span>HAUmeyt Verified Session Audio</span>
+                  <form
+                    onSubmit={(e) => void handleReplyToNote(e)}
+                    className="mt-4 flex items-center gap-2"
+                  >
+                    <input
+                      type="text"
+                      maxLength={240}
+                      aria-label={`Reply to ${selectedNote.firstName}'s note`}
+                      value={noteReplyDraft}
+                      onChange={(e) => setNoteReplyDraft(e.target.value)}
+                      placeholder={`Reply to ${selectedNote.firstName}...`}
+                      className="min-h-[44px] min-w-0 flex-1 rounded-full border border-zinc-400 bg-white px-4 text-base text-zinc-950 placeholder:text-zinc-600 outline-none focus:border-[#7B1113] focus:ring-2 focus:ring-[#7B1113]/15 sm:text-sm"
+                    />
+                    <button
+                      type="submit"
+                      disabled={sendingNoteReply || !noteReplyDraft.trim()}
+                      aria-label="Send reply"
+                      className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center justify-center rounded-full bg-[#7B1113] px-4 text-xs font-semibold text-white transition hover:bg-[#5E0D0F] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] disabled:opacity-50"
+                    >
+                      {sendingNoteReply ? "Sending..." : "Send"}
+                    </button>
+                  </form>
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>,
+          document.body
+        )}
+      {/* Image Lightbox Modal */}
+      {typeof document !== "undefined" &&
+        createPortal(
+          <AnimatePresence>
+            {lightboxImage && (
+              <motion.div
+                initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                onClick={() => setLightboxImage(null)}
+                role="dialog"
+                aria-modal="true"
+                aria-label={`Photo preview: ${lightboxImage.name}`}
+                className="fixed inset-0 z-[80] flex flex-col items-center justify-center bg-black/90 p-4 backdrop-blur-xs"
+              >
+                <div className="mb-3 flex w-full max-w-4xl items-center justify-between gap-3">
+                  <p className="truncate text-sm font-medium text-white">
+                    {lightboxImage.name}
+                  </p>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <a
+                      href={lightboxImage.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      download={lightboxImage.name}
+                      onClick={(e) => e.stopPropagation()}
+                      className="inline-flex min-h-[42px] items-center gap-1.5 rounded-full bg-white/15 px-3.5 text-xs font-semibold text-white transition hover:bg-white/25 focus-visible:outline-2 focus-visible:outline-white"
+                    >
+                      <Download aria-hidden="true" className="h-4 w-4" strokeWidth={1.75} />
+                      <span>Open</span>
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => setLightboxImage(null)}
+                      aria-label="Close photo preview"
+                      className="flex min-h-[42px] min-w-[42px] cursor-pointer items-center justify-center rounded-full bg-white/15 text-white transition hover:bg-white/25 focus-visible:outline-2 focus-visible:outline-white"
+                    >
+                      <X aria-hidden="true" className="h-5 w-5" strokeWidth={1.75} />
+                    </button>
+                  </div>
                 </div>
-              )}
-            </motion.div>
-          </motion.div>
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={lightboxImage.url}
+                  alt={lightboxImage.name}
+                  onClick={(e) => e.stopPropagation()}
+                  className="max-h-[82dvh] max-w-full rounded-2xl object-contain shadow-2xl"
+                />
+              </motion.div>
+            )}
+          </AnimatePresence>,
+          document.body
         )}
-      </AnimatePresence>
-      {/* Your Campus Note Modal */}
-      <AnimatePresence>
-        {noteModalOpen && (
-          <motion.div
-            initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={() => setNoteModalOpen(false)}
-            className="fixed inset-0 z-50 flex items-end justify-center bg-zinc-950/55 p-3 backdrop-blur-xs sm:items-center sm:p-4"
-          >
-            <motion.form
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="campus-note-modal-title"
-              onSubmit={(e) => {
-                e.preventDefault();
-                playAsmrSfx("select");
-                setMyNote(noteDraft.trim().slice(0, 60));
-                setNoteModalOpen(false);
-              }}
-              initial={
-                prefersReducedMotion
-                  ? { opacity: 1 }
-                  : { opacity: 0, scale: 0.96, y: 12 }
-              }
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.96, y: 10 }}
-              onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-sm rounded-3xl border border-zinc-200 bg-white p-5 shadow-2xl"
-            >
-              <div className="flex items-center justify-between">
-                <h2
-                  id="campus-note-modal-title"
-                  className="text-base font-bold text-zinc-950"
-                >
-                  Campus Note
-                </h2>
-                <button
-                  type="button"
-                  onClick={() => setNoteModalOpen(false)}
-                  aria-label="Close note dialog"
-                  className="flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950"
-                >
-                  <X aria-hidden="true" className="h-4 w-4" strokeWidth={1.5} />
-                </button>
-              </div>
-
-              <p className="mt-1 text-xs text-zinc-600">
-                Share a quick status note with classmates in your inbox.
-              </p>
-
-              <input
-                type="text"
-                maxLength={60}
-                value={noteDraft}
-                onChange={(e) => setNoteDraft(e.target.value)}
-                placeholder="e.g. Studying at Library 3F..."
-                aria-label="Campus note text"
-                className="mt-3 min-h-[44px] w-full rounded-2xl border border-zinc-300 bg-zinc-50 px-3.5 py-2 text-base text-zinc-950 placeholder:text-zinc-500 outline-none focus:border-zinc-950 focus:bg-white sm:text-sm"
-              />
-
-              <div className="mt-4 flex items-center justify-end gap-2">
-                {myNote && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      playAsmrSfx("tap");
-                      setMyNote("");
-                      setNoteDraft("");
-                      setNoteModalOpen(false);
-                    }}
-                    className="min-h-[44px] cursor-pointer rounded-full border border-zinc-300 px-4 py-2 text-xs font-semibold text-zinc-800 hover:bg-zinc-50"
-                  >
-                    Clear
-                  </button>
-                )}
-                <button
-                  type="submit"
-                  className="min-h-[44px] cursor-pointer rounded-full bg-[#7B1113] px-5 py-2 text-xs font-semibold text-white hover:bg-[#610d0f]"
-                >
-                  Share Note
-                </button>
-              </div>
-            </motion.form>
-          </motion.div>
-        )}
-      </AnimatePresence>
     </div>
   );
 }

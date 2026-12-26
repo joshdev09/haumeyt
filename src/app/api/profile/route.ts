@@ -30,6 +30,17 @@ interface UpsertProfileBody {
   rfidTagId?: string;
 }
 
+const PLACEHOLDER_RFID_TAG = "hau-2026-0418";
+
+function cleanRealRfid(value?: string | null): string | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.toLowerCase() === PLACEHOLDER_RFID_TAG) {
+    return undefined;
+  }
+  return trimmed;
+}
+
 export async function GET(request: Request) {
   await connection();
   const email = await getAuthenticatedEmailFromRequest(request);
@@ -120,7 +131,7 @@ export async function PUT(request: Request) {
         : existing?.topTracks ?? [],
       musicCard: existing?.musicCard,
       verifiedHau: true,
-      rfidTagId: body.rfidTagId ?? existing?.rfidTagId ?? "HAU-2026-0418",
+      rfidTagId: cleanRealRfid(body.rfidTagId) ?? cleanRealRfid(existing?.rfidTagId),
       createdAt: existing?.createdAt ?? new Date().toISOString(),
     };
 

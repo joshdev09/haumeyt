@@ -27,6 +27,8 @@ export interface UserMusicCardTrack {
   previewUrl?: string;
   genre?: string;
   spotifyUrl?: string;
+  clipStartSec?: number;
+  clipDurationSec?: number;
 }
 
 export interface UserMusicCard {

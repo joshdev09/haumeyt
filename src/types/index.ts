@@ -82,6 +82,8 @@ export interface MusicTrack {
   artworkUrl?: string;
   previewUrl?: string;
   genre?: string;
+  clipStartSec?: number;
+  clipDurationSec?: number;
 }
 
 export interface MusicTwinProfile {
@@ -112,8 +114,23 @@ export type ChatAttachmentType =
   | "document"
   | "image"
   | "video"
+  | "audio"
   | "session-card"
   | "shared-post";
+
+export type UploadableChatAttachmentType =
+  | "image"
+  | "video"
+  | "audio"
+  | "document";
+
+export interface SendMessageAttachmentInput {
+  url: string;
+  type: UploadableChatAttachmentType;
+  name: string;
+  sizeLabel?: string;
+  durationSec?: number;
+}
 
 export interface SessionDetailsCard {
   id: string;
@@ -151,8 +168,24 @@ export interface ChatAttachment {
   sizeLabel?: string;
   mimeLabel?: string;
   previewUrl?: string;
+  durationSec?: number;
   sessionCard?: SessionDetailsCard;
   sharedPost?: SharedPostCard;
+}
+
+export interface ChatMessageReplyPreview {
+  messageId: string;
+  senderName: string;
+  isMe: boolean;
+  text: string;
+  attachmentType?: ChatAttachmentType;
+}
+
+export interface ChatMessageReaction {
+  emoji: string;
+  userEmail: string;
+  userName: string;
+  isMe: boolean;
 }
 
 export interface ChatMessage {
@@ -161,10 +194,13 @@ export interface ChatMessage {
   text: string;
   sentAt: string;
   attachment?: ChatAttachment;
+  replyTo?: ChatMessageReplyPreview;
+  reactions?: ChatMessageReaction[];
 }
 
 export interface ChatThread {
   id: string;
+  participantEmail?: string;
   participantName: string;
   participantHandle: string;
   participantCollege: HauCollege;
@@ -174,6 +210,50 @@ export interface ChatThread {
   lastActive: string;
   unreadCount: number;
   messages: ChatMessage[];
+}
+
+export interface MessagingConnection {
+  email: string;
+  firstName: string;
+  lastName: string;
+  handle: string;
+  college: HauCollege;
+  course: string;
+  avatarUrl: string;
+  isFollowing: boolean;
+  followsYou: boolean;
+}
+
+export type CampusNoteTheme =
+  | "classic"
+  | "maroon"
+  | "obsidian"
+  | "emerald"
+  | "ocean"
+  | "violet"
+  | "sunset"
+  | "gold";
+
+export interface CampusNoteItem {
+  authorEmail: string;
+  authorName: string;
+  firstName: string;
+  handle: string;
+  college: HauCollege;
+  avatarUrl: string;
+  body: string;
+  theme: CampusNoteTheme;
+  updatedAt: string;
+  expiresAt: string;
+  isMine: boolean;
+}
+
+export interface MessagingInboxPayload {
+  threads: ChatThread[];
+  connections: MessagingConnection[];
+  notes: CampusNoteItem[];
+  myNote: string;
+  myNoteTheme: CampusNoteTheme;
 }
 
 export interface CampusEvent {

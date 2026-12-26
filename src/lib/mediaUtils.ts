@@ -26,7 +26,7 @@ const EXT_TO_MIME: Record<string, string> = {
 };
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
-const MAX_VIDEO_BYTES = 40 * 1024 * 1024;
+const MAX_VIDEO_BYTES = 25 * 1024 * 1024;
 
 export interface NetworkProfile {
   isConstrained: boolean;
@@ -46,11 +46,11 @@ interface NetworkInformationLike {
 export function getNetworkProfile(): NetworkProfile {
   const standard: NetworkProfile = {
     isConstrained: false,
-    maxImageDimension: 1440,
-    imageQuality: 0.78,
-    skipThresholdBytes: 140 * 1024,
-    captureDimension: 1280,
-    captureQuality: 0.78,
+    maxImageDimension: 1280,
+    imageQuality: 0.74,
+    skipThresholdBytes: 85 * 1024,
+    captureDimension: 1080,
+    captureQuality: 0.74,
   };
 
   if (typeof navigator === "undefined") {
@@ -77,11 +77,11 @@ export function getNetworkProfile(): NetworkProfile {
   if (conn.saveData === true || isSlowType || isLowDownlink) {
     return {
       isConstrained: true,
-      maxImageDimension: 1080,
-      imageQuality: 0.72,
-      skipThresholdBytes: 100 * 1024,
-      captureDimension: 1080,
-      captureQuality: 0.74,
+      maxImageDimension: 960,
+      imageQuality: 0.68,
+      skipThresholdBytes: 60 * 1024,
+      captureDimension: 960,
+      captureQuality: 0.68,
     };
   }
 
@@ -101,10 +101,14 @@ export function shouldUnoptimizeImage(src?: string | null): boolean {
 
 export function getOptimizedMediaSrc(
   url: string,
-  width: 640 | 828 | 1080 = 1080
+  width: 640 | 828 | 1080 = 828
 ): string {
   if (shouldUnoptimizeImage(url)) return url;
-  return `/_next/image?url=${encodeURIComponent(url)}&w=${width}&q=75`;
+  const resolvedWidth =
+    typeof navigator !== "undefined" && getNetworkProfile().isConstrained
+      ? 640
+      : width;
+  return `/_next/image?url=${encodeURIComponent(url)}&w=${resolvedWidth}&q=75`;
 }
 
 export interface ResolvedMediaInfo {
@@ -160,7 +164,7 @@ export function validateMediaFile(file: File): MediaValidationResult {
   if (info.mediaType === "video" && file.size > MAX_VIDEO_BYTES) {
     return {
       ok: false,
-      error: "Videos must be 40 MB or smaller.",
+      error: "Videos must be 25 MB or smaller.",
     };
   }
 

@@ -2,7 +2,7 @@ import { connection, NextResponse } from "next/server";
 import {
   createFeedPost,
   isSupabaseConfigured,
-  listFeedPosts,
+  listFeedPostsPage,
 } from "@/lib/db";
 import { rankRandomizedFeedPosts } from "@/lib/feedAlgorithm";
 import { getAuthenticatedEmailFromRequest } from "@/lib/utils";
@@ -36,13 +36,25 @@ interface CreatePostBody {
 export async function GET(request: Request) {
   await connection();
   try {
+    const { searchParams } = new URL(request.url);
+    const rawLimit = Number.parseInt(searchParams.get("limit") ?? "20", 10);
+    const limit = Number.isFinite(rawLimit)
+      ? Math.max(1, Math.min(50, rawLimit))
+      : 20;
+    const before = searchParams.get("before")?.trim() || null;
+
     const viewerEmail = await getAuthenticatedEmailFromRequest(request);
-    const posts = await listFeedPosts(viewerEmail);
-    const randomizedPosts = rankRandomizedFeedPosts(posts);
+    const page = await listFeedPostsPage(viewerEmail, { limit, before });
+    const orderedPosts = before
+      ? page.posts
+      : rankRandomizedFeedPosts(page.posts);
+
     return NextResponse.json(
       {
         ok: true,
-        posts: randomizedPosts,
+        posts: orderedPosts,
+        nextCursor: page.nextCursor,
+        hasMore: page.hasMore,
         source: isSupabaseConfigured() ? "supabase" : "memory",
       },
       {
