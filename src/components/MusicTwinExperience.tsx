@@ -8,6 +8,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { createPortal } from "react-dom";
 import Link from "next/link";
 import Image from "next/image";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
@@ -1164,7 +1165,7 @@ function MusicTwinDetailModal({
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-50 flex items-end justify-center bg-zinc-950/80 p-0 backdrop-blur-xs sm:items-center sm:p-4"
+      className="fixed inset-0 z-[75] flex items-end justify-center bg-zinc-950/80 p-0 backdrop-blur-xs sm:items-center sm:p-4"
     >
       <motion.div
         role="dialog"
@@ -1184,7 +1185,7 @@ function MusicTwinDetailModal({
         style={{
           borderColor: `rgba(${resolvedAccent.r}, ${resolvedAccent.g}, ${resolvedAccent.b}, 0.42)`,
         }}
-        className="relative flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl border bg-[#121216] text-white shadow-2xl sm:rounded-3xl"
+        className="relative flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl border bg-[#121216] text-white shadow-2xl sm:max-h-[calc(100dvh-2rem)] sm:rounded-3xl"
       >
         <div
           aria-hidden="true"
@@ -1664,10 +1665,21 @@ function EditMusicCardModal({
   useEffect(() => {
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    const raf = window.requestAnimationFrame(() => {
-      searchInputRef.current?.focus();
-    });
+    return () => {
+      document.body.style.overflow = previousOverflow;
+    };
+  }, []);
 
+  useEffect(() => {
+    const raf = window.requestAnimationFrame(() => {
+      searchInputRef.current?.focus({ preventScroll: true });
+    });
+    return () => {
+      window.cancelAnimationFrame(raf);
+    };
+  }, []);
+
+  useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !saving) {
         onClose();
@@ -1675,8 +1687,6 @@ function EditMusicCardModal({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => {
-      window.cancelAnimationFrame(raf);
-      document.body.style.overflow = previousOverflow;
       window.removeEventListener("keydown", handleKeyDown);
     };
   }, [onClose, saving]);
@@ -2034,7 +2044,7 @@ function EditMusicCardModal({
       onClick={(event) => {
         if (event.target === event.currentTarget && !saving) onClose();
       }}
-      className="fixed inset-0 z-50 flex items-end justify-center bg-zinc-950/75 p-0 backdrop-blur-xs sm:items-center sm:p-4"
+      className="fixed inset-0 z-[75] flex items-end justify-center bg-zinc-950/75 p-0 backdrop-blur-xs sm:items-center sm:p-4"
     >
       <motion.div
         role="dialog"
@@ -2051,7 +2061,7 @@ function EditMusicCardModal({
           duration: prefersReducedMotion ? 0 : 0.22,
           ease: [0.22, 1, 0.36, 1],
         }}
-        className="flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-3xl border border-zinc-200 bg-white shadow-2xl sm:rounded-3xl"
+        className="flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-3xl border border-zinc-200 bg-white shadow-2xl sm:max-h-[calc(100dvh-2rem)] sm:rounded-3xl"
       >
         {/* Sticky Header */}
         <div className="flex items-center justify-between gap-3 border-b border-zinc-200 px-5 py-4">
@@ -3940,60 +3950,66 @@ export function MusicTwinExperience() {
         </SkeletonReveal>
       </section>
 
-      <AnimatePresence>
-        {isEditCardOpen && (
-          <EditMusicCardModal
-            key={userMusicCard.updatedAt ?? "edit-music-card"}
-            profile={activeProfile}
-            initialCard={userMusicCard}
-            playingKey={playingKey}
-            loadingPreviewKey={loadingPreviewKey}
-            prefersReducedMotion={prefersReducedMotion}
-            onClose={() => {
-              stopPreview("search-");
-              setIsEditCardOpen(false);
-            }}
-            onTogglePreview={handleTogglePreview}
-            onStopPreview={stopPreview}
-            onSaved={(savedProfile) => {
-              stopPreview("search-");
-              setViewerProfile(savedProfile);
-              saveStoredProfile(savedProfile);
-              setIsEditCardOpen(false);
-              setLiveAnnouncement("Music card saved.");
-              void fetchTwins();
-            }}
-          />
-        )}
-      </AnimatePresence>
+      {typeof document !== "undefined" &&
+        createPortal(
+          <>
+            <AnimatePresence>
+              {isEditCardOpen && (
+                <EditMusicCardModal
+                  key={userMusicCard.updatedAt ?? "edit-music-card"}
+                  profile={activeProfile}
+                  initialCard={userMusicCard}
+                  playingKey={playingKey}
+                  loadingPreviewKey={loadingPreviewKey}
+                  prefersReducedMotion={prefersReducedMotion}
+                  onClose={() => {
+                    stopPreview("search-");
+                    setIsEditCardOpen(false);
+                  }}
+                  onTogglePreview={handleTogglePreview}
+                  onStopPreview={stopPreview}
+                  onSaved={(savedProfile) => {
+                    stopPreview("search-");
+                    setViewerProfile(savedProfile);
+                    saveStoredProfile(savedProfile);
+                    setIsEditCardOpen(false);
+                    setLiveAnnouncement("Music card saved.");
+                    void fetchTwins();
+                  }}
+                />
+              )}
+            </AnimatePresence>
 
-      <AnimatePresence>
-        {selectedTwin && (
-          <MusicTwinDetailModal
-            key={selectedTwin.id}
-            twin={selectedTwin}
-            matchPercent={
-              matchesUnlocked && selectedTwin.matchPercent >= 0
-                ? selectedTwin.matchPercent
-                : null
-            }
-            isConnected={selectedTwin.connected}
-            playingKey={playingKey}
-            loadingPreviewKey={loadingPreviewKey}
-            prefersReducedMotion={prefersReducedMotion}
-            onClose={() => {
-              stopPreview(selectedTwin.id);
-              setSelectedTwin(null);
-            }}
-            onSetupCard={() => {
-              stopPreview(selectedTwin.id);
-              setIsEditCardOpen(true);
-            }}
-            onToggleConnect={handleToggleTwinConnect}
-            onTogglePreview={handleTogglePreview}
-          />
+            <AnimatePresence>
+              {selectedTwin && (
+                <MusicTwinDetailModal
+                  key={selectedTwin.id}
+                  twin={selectedTwin}
+                  matchPercent={
+                    matchesUnlocked && selectedTwin.matchPercent >= 0
+                      ? selectedTwin.matchPercent
+                      : null
+                  }
+                  isConnected={selectedTwin.connected}
+                  playingKey={playingKey}
+                  loadingPreviewKey={loadingPreviewKey}
+                  prefersReducedMotion={prefersReducedMotion}
+                  onClose={() => {
+                    stopPreview(selectedTwin.id);
+                    setSelectedTwin(null);
+                  }}
+                  onSetupCard={() => {
+                    stopPreview(selectedTwin.id);
+                    setIsEditCardOpen(true);
+                  }}
+                  onToggleConnect={handleToggleTwinConnect}
+                  onTogglePreview={handleTogglePreview}
+                />
+              )}
+            </AnimatePresence>
+          </>,
+          document.body
         )}
-      </AnimatePresence>
     </div>
   );
 }

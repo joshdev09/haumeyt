@@ -1535,37 +1535,21 @@ export function OnboardingExperience() {
                 </div>
 
                 {linkedRfid ? (
-                  <div className="rounded-2xl border border-emerald-300 bg-emerald-50/70 p-5 sm:p-6">
-                    <div className="flex items-start gap-3.5">
-                      <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-emerald-700 text-white">
-                        <ShieldCheck aria-hidden="true" className="h-5 w-5" strokeWidth={1.75} />
-                      </span>
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <h2 className="text-base font-semibold text-emerald-950">
-                          HAU RFID Card Linked
-                        </h2>
-                        <p className="text-sm font-semibold break-all text-emerald-900 tabular-nums">
-                          {linkedRfid}
-                        </p>
-                        <p className="text-xs text-emerald-800">
-                          Ready for Tap ID. Anyone who taps your student ID can view your profile right away.
-                        </p>
-                      </div>
-                    </div>
-                    <div className="mt-4 flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          playAsmrSfx("click", sfxEnabled);
-                          setOverrides((prev) => ({ ...prev, rfidTagId: "" }));
-                          setNfcError(null);
-                        }}
-                        className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-full border border-emerald-700/40 bg-white px-4 text-xs font-semibold text-emerald-950 transition hover:bg-emerald-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
-                      >
-                        <CreditCard aria-hidden="true" className="h-4 w-4" strokeWidth={1.5} />
-                        <span>Scan a different ID</span>
-                      </button>
-                    </div>
+                  <div className="flex flex-col items-center px-4 py-6 text-center">
+                    <ShieldCheck
+                      aria-hidden="true"
+                      className="h-11 w-11 text-emerald-700"
+                      strokeWidth={1.5}
+                    />
+                    <h2 className="mt-4 text-lg font-semibold tracking-tight text-[#0F0F13]">
+                      HAU RFID Card Linked
+                    </h2>
+                    <p className="mt-1.5 font-mono text-sm font-semibold break-all text-emerald-800 tabular-nums">
+                      {linkedRfid}
+                    </p>
+                    <p className="mt-2 max-w-sm text-sm leading-relaxed text-zinc-600">
+                      Ready for Tap ID. Anyone who taps your student ID can view your profile right away.
+                    </p>
                   </div>
                 ) : (
                   <div className="space-y-4 rounded-2xl border border-zinc-200/90 bg-[#FAF9F6] p-5 sm:p-7">
