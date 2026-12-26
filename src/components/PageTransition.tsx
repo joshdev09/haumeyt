@@ -17,12 +17,12 @@ export function PageTransition({ children, className }: PageTransitionProps) {
       initial={
         prefersReducedMotion
           ? { opacity: 0 }
-          : { opacity: 0, y: 10, filter: "blur(4px)" }
+          : { opacity: 0, y: 10 }
       }
       animate={
         prefersReducedMotion
           ? { opacity: 1 }
-          : { opacity: 1, y: 0, filter: "none" }
+          : { opacity: 1, y: 0 }
       }
       transition={{
         duration: prefersReducedMotion ? 0.14 : 0.3,

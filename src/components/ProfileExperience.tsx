@@ -7,6 +7,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { createPortal } from "react-dom";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -483,6 +484,18 @@ export function ProfileExperience() {
       window.removeEventListener("keydown", handleKeyDown);
     };
   }, [connectionsModalTab, editOpen, lightboxPhoto]);
+
+  const hasInlineModalOpen =
+    editOpen || Boolean(connectionsModalTab) || Boolean(lightboxPhoto);
+
+  useEffect(() => {
+    if (!hasInlineModalOpen) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [hasInlineModalOpen]);
 
   const profile: UserProfile =
     activity?.profile ?? storedProfile ?? DEMO_USER_PROFILE;
@@ -1593,63 +1606,67 @@ export function ProfileExperience() {
         </SkeletonReveal>
       </section>
 
-      {/* D. Edit Profile Modal */}
-      <AnimatePresence>
-        {editOpen && (
-          <motion.div
-            initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={() => setEditOpen(false)}
-            className="fixed inset-0 z-50 flex items-end justify-center bg-zinc-950/55 p-3 backdrop-blur-xs sm:items-center sm:p-4"
-          >
-            <motion.form
-              onSubmit={handleSaveProfile}
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="edit-profile-modal-title"
-              initial={
-                prefersReducedMotion
-                  ? { opacity: 1 }
-                  : { opacity: 0, scale: 0.96, y: 14 }
-              }
-              animate={
-                prefersReducedMotion
-                  ? { opacity: 1 }
-                  : { opacity: 1, scale: 1, y: 0 }
-              }
-              exit={
-                prefersReducedMotion
-                  ? { opacity: 0 }
-                  : { opacity: 0, scale: 0.96, y: 10 }
-              }
-              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-              onClick={(e) => e.stopPropagation()}
-              className="flex max-h-[90dvh] w-full max-w-xl flex-col overflow-hidden rounded-3xl border border-zinc-200 bg-white shadow-2xl"
-            >
-              <div className="flex shrink-0 items-center justify-between border-b border-zinc-100 bg-white px-5 py-4">
-                <div>
-                  <h2
-                    id="edit-profile-modal-title"
-                    className="text-base font-bold text-zinc-950"
-                  >
-                    Edit Profile
-                  </h2>
-                  <p className="text-xs text-zinc-700">
-                    Update how your card looks across HAUmeyt.
-                  </p>
-                </div>
-                <button
-                  type="button"
+      {/* D–F. Inline Modals portaled to document.body */}
+      {typeof document !== "undefined" &&
+        createPortal(
+          <>
+            {/* D. Edit Profile Modal */}
+            <AnimatePresence>
+              {editOpen && (
+                <motion.div
+                  initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
                   onClick={() => setEditOpen(false)}
-                  aria-label="Close edit profile dialog"
-                  className="flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full text-zinc-600 transition hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                  className="fixed inset-0 z-[75] flex items-end justify-center bg-zinc-950/55 p-3 backdrop-blur-xs sm:items-center sm:p-4"
                 >
-                  <X aria-hidden="true" className="h-4 w-4" strokeWidth={1.5} />
-                </button>
-              </div>
+                  <motion.form
+                    onSubmit={handleSaveProfile}
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="edit-profile-modal-title"
+                    initial={
+                      prefersReducedMotion
+                        ? { opacity: 1 }
+                        : { opacity: 0, scale: 0.96, y: 14 }
+                    }
+                    animate={
+                      prefersReducedMotion
+                        ? { opacity: 1 }
+                        : { opacity: 1, scale: 1, y: 0 }
+                    }
+                    exit={
+                      prefersReducedMotion
+                        ? { opacity: 0 }
+                        : { opacity: 0, scale: 0.96, y: 10 }
+                    }
+                    transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                    onClick={(e) => e.stopPropagation()}
+                    className="flex max-h-[90dvh] w-full max-w-xl flex-col overflow-hidden rounded-3xl border border-zinc-200 bg-white shadow-2xl sm:max-h-[calc(100dvh-2rem)]"
+                  >
+                    <div className="flex shrink-0 items-center justify-between border-b border-zinc-100 bg-white px-5 py-4">
+                      <div>
+                        <h2
+                          id="edit-profile-modal-title"
+                          className="text-base font-bold text-zinc-950"
+                        >
+                          Edit Profile
+                        </h2>
+                        <p className="text-xs text-zinc-700">
+                          Update how your card looks across HAUmeyt.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setEditOpen(false)}
+                        aria-label="Close edit profile dialog"
+                        className="flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full text-zinc-600 transition hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                      >
+                        <X aria-hidden="true" className="h-4 w-4" strokeWidth={1.5} />
+                      </button>
+                    </div>
 
-              <div className="subtle-scrollbar min-h-0 flex-1 space-y-5 overflow-y-auto p-5">
+                    <div className="subtle-scrollbar min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain p-5">
                 <AvatarGallery
                   selectedAvatar={draftAvatar}
                   onSelect={setDraftAvatar}
@@ -1846,7 +1863,7 @@ export function ProfileExperience() {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             onClick={() => setConnectionsModalTab(null)}
-            className="fixed inset-0 z-50 flex items-end justify-center bg-zinc-950/55 p-3 backdrop-blur-xs sm:items-center sm:p-4"
+            className="fixed inset-0 z-[75] flex items-end justify-center bg-zinc-950/55 p-3 backdrop-blur-xs sm:items-center sm:p-4"
           >
             <motion.div
               role="dialog"
@@ -1869,7 +1886,7 @@ export function ProfileExperience() {
               }
               transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
               onClick={(e) => e.stopPropagation()}
-              className="flex max-h-[85dvh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-zinc-200 bg-white shadow-2xl"
+              className="flex max-h-[85dvh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-zinc-200 bg-white shadow-2xl sm:max-h-[calc(100dvh-2rem)]"
             >
               <div className="flex shrink-0 items-center justify-between border-b border-zinc-100 px-5 py-4">
                 <div className="flex items-center gap-2">
@@ -1895,7 +1912,7 @@ export function ProfileExperience() {
                 </button>
               </div>
 
-              <div className="subtle-scrollbar min-h-0 flex-1 overflow-y-auto p-4">
+              <div className="subtle-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-contain p-4">
                 <div
                   role="tablist"
                   aria-label="Connection categories"
@@ -2024,7 +2041,7 @@ export function ProfileExperience() {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             onClick={() => setLightboxPhoto(null)}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/80 p-4 backdrop-blur-sm"
+            className="fixed inset-0 z-[75] flex items-center justify-center bg-zinc-950/80 p-4 backdrop-blur-sm"
           >
             <motion.div
               role="dialog"
@@ -2125,6 +2142,9 @@ export function ProfileExperience() {
           </motion.div>
         )}
       </AnimatePresence>
+          </>,
+          document.body
+        )}
 
       {/* Edit Post Modal */}
       <CreatePostModal
