@@ -28,7 +28,6 @@ import {
   Repeat2,
   Share2,
   ShieldCheck,
-  UserPlus,
   Users,
   Video,
   X,
@@ -728,18 +727,6 @@ export function ProfileExperience() {
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              playAsmrSfx("tap");
-              setConnectionsModalTab("discover");
-            }}
-            className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-2 rounded-full border border-zinc-300 bg-white px-3.5 py-2 text-xs font-semibold text-zinc-900 transition hover:border-zinc-500 hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] sm:px-4"
-          >
-            <UserPlus aria-hidden="true" className="h-4 w-4 text-[#7B1113]" strokeWidth={1.5} />
-            <span>Find Angelites</span>
-          </button>
-
           <button
             type="button"
             aria-label="Sign Out"
