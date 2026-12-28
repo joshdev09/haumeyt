@@ -51,6 +51,7 @@ import {
   shouldUnoptimizeImage,
   uploadFileToSignedUrl,
 } from "@/lib/mediaUtils";
+import { setMobileNavHidden } from "@/lib/mobileNavVisibility";
 import {
   cn,
   getStoredProfile,
@@ -535,6 +536,13 @@ export function MessagesExperience() {
   const [selectedParticipant, setSelectedParticipant] =
     useState<ActiveParticipant | null>(null);
   const [mobileView, setMobileView] = useState<"list" | "chat">("list");
+
+  useEffect(() => {
+    setMobileNavHidden(mobileView === "chat");
+    return () => {
+      setMobileNavHidden(false);
+    };
+  }, [mobileView]);
   const [searchQuery, setSearchQuery] = useState("");
   const [inboxFilter, setInboxFilter] = useState<InboxFilter>("all");
 
@@ -1989,6 +1997,7 @@ export function MessagesExperience() {
                         aria-hidden="true"
                         width={64}
                         height={64}
+                        loading="eager"
                         unoptimized={shouldUnoptimizeImage(currentUser.avatarUrl)}
                         className="h-16 w-16 rounded-full object-cover"
                       />
@@ -2279,14 +2288,16 @@ export function MessagesExperience() {
         <section
           aria-label="Active chat"
           className={cn(
-            "flex h-[calc(100dvh-10.5rem)] min-w-0 flex-1 flex-col bg-white md:h-full",
-            mobileView === "list" ? "hidden md:flex" : "flex"
+            "min-w-0 flex-1 flex-col bg-white md:static md:z-auto md:flex md:h-full",
+            mobileView === "list"
+              ? "hidden"
+              : "fixed inset-0 z-40 flex h-dvh"
           )}
         >
           {selectedParticipant ? (
             <div className="flex h-full flex-col">
               {/* Chat Header */}
-              <header className="flex shrink-0 items-center justify-between gap-2 border-b border-zinc-200 bg-white px-2.5 py-2.5 sm:px-5">
+              <header className="flex shrink-0 items-center justify-between gap-2 border-b border-zinc-200 bg-white px-2.5 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 sm:px-5 sm:py-2.5">
                 <div className="flex min-w-0 items-center gap-2">
                   <button
                     type="button"
@@ -2802,7 +2813,7 @@ export function MessagesExperience() {
               {/* Composer (FB / IG Style with Emoji, Media, Files & Voice) */}
               <form
                 onSubmit={(e) => void handleSendSubmit(e)}
-                className="relative shrink-0 border-t border-zinc-200 bg-white px-2.5 py-2.5 sm:px-5 sm:py-3"
+                className="relative shrink-0 border-t border-zinc-200 bg-white px-2.5 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] sm:px-5 sm:py-3"
               >
                 {/* Hidden File Inputs */}
                 <input

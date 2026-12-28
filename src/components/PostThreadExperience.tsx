@@ -16,7 +16,6 @@ import { motion, useReducedMotion } from "framer-motion";
 import {
   ArrowLeft,
   Bookmark,
-  Camera,
   EyeOff,
   Heart,
   Lock,
@@ -29,6 +28,7 @@ import {
   X,
 } from "lucide-react";
 import { CreatePostModal } from "@/components/CreatePostModal";
+import { CampusSnapCard } from "@/components/MediaLightbox";
 import { PostMediaViewer } from "@/components/PostMediaViewer";
 import {
   PostOwnerMenu,
@@ -48,32 +48,9 @@ import {
 } from "@/lib/utils";
 import type {
   FeedPost,
-  FreedomWallCategory,
   PostReply,
   PostVisibility,
 } from "@/types";
-
-const FREEDOM_CATEGORY_META: Record<
-  FreedomWallCategory,
-  { label: string; badgeClass: string }
-> = {
-  confession: {
-    label: "Confession",
-    badgeClass: "border-rose-200 bg-rose-50 text-rose-800",
-  },
-  rant: {
-    label: "Rant",
-    badgeClass: "border-amber-200 bg-amber-50 text-amber-800",
-  },
-  insight: {
-    label: "Insight",
-    badgeClass: "border-indigo-200 bg-indigo-50 text-indigo-800",
-  },
-  lifestyle: {
-    label: "Lifestyle",
-    badgeClass: "border-emerald-200 bg-emerald-50 text-emerald-800",
-  },
-};
 
 type ThreadLoadState = "loading" | "ready" | "not_found" | "forbidden" | "error";
 
@@ -730,11 +707,6 @@ export function PostThreadExperience() {
     [router]
   );
 
-  const categoryMeta =
-    post?.kind === "freedom-wall" && post.category
-      ? FREEDOM_CATEGORY_META[post.category]
-      : null;
-
   return (
     <div className="mx-auto min-h-dvh w-full max-w-2xl pb-16">
       <div aria-live="polite" className="sr-only">
@@ -914,16 +886,6 @@ export function PostThreadExperience() {
               </div>
 
               <div className="flex shrink-0 items-center gap-1.5">
-                {categoryMeta && (
-                  <span
-                    className={cn(
-                      "rounded-full border px-2.5 py-0.5 text-[11px] font-semibold",
-                      categoryMeta.badgeClass
-                    )}
-                  >
-                    {categoryMeta.label}
-                  </span>
-                )}
                 {post.authoredByMe && (
                   <PostOwnerMenu
                     post={post}
@@ -964,50 +926,54 @@ export function PostThreadExperience() {
                   }
                   imageMaxHeightClass="max-h-[540px]"
                   videoMaxHeightClass="max-h-[520px]"
+                  lightboxMeta={{
+                    postId: post.id,
+                    authorName: post.authorName,
+                    authorHandle: post.authorHandle,
+                    authorAvatar: post.authorAvatar,
+                    authorCollege: post.authorCollege,
+                    createdAt: post.createdAt,
+                    campusSpot: post.campusSpot,
+                    caption: post.content,
+                    isAnonymous: Boolean(post.isAnonymous),
+                    initialLikes: post.likes,
+                    initialLikedByMe: post.likedByMe,
+                    initialReposts: post.reposts,
+                    initialRepostedByMe: post.repostedByMe,
+                    initialBookmarked: post.bookmarked,
+                    initialRepliesCount: post.replies.length,
+                  }}
                 />
               )}
 
               {post.imageGradient && !post.mediaUrl && (
-                <div
-                  className={cn(
-                    "relative overflow-hidden rounded-2xl bg-gradient-to-br p-5 text-white",
-                    post.imageGradient
-                  )}
-                >
-                  <div className="pointer-events-none absolute inset-0 bg-black/25" />
-                  <div className="relative flex min-h-[160px] flex-col justify-between gap-4">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 rounded-full bg-black/45 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-md">
-                        <Camera
-                          aria-hidden="true"
-                          className="h-3 w-3"
-                          strokeWidth={1.5}
-                        />
-                        HAU Campus Snap
-                      </span>
-                      {post.campusSpot && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-black/40 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-md">
-                          <MapPin
-                            aria-hidden="true"
-                            className="h-3 w-3"
-                            strokeWidth={1.5}
-                          />
-                          {post.campusSpot}
-                        </span>
-                      )}
-                    </div>
-                    <div>
-                      <p className="text-lg font-bold tracking-tight text-white">
-                        {post.imageLabel ?? "Live around HAU"}
-                      </p>
-                      <p className="mt-0.5 text-xs text-white/95">
-                        {post.isAnonymous
-                          ? "Anonymous Angelite"
-                          : `${post.authorName} (${post.authorCollege})`}
-                      </p>
-                    </div>
-                  </div>
-                </div>
+                <CampusSnapCard
+                  gradient={post.imageGradient}
+                  label={post.imageLabel ?? "Live around HAU"}
+                  campusSpot={post.campusSpot}
+                  authorLabel={
+                    post.isAnonymous
+                      ? "Anonymous Angelite"
+                      : `${post.authorName} (${post.authorCollege})`
+                  }
+                  lightboxMeta={{
+                    postId: post.id,
+                    authorName: post.authorName,
+                    authorHandle: post.authorHandle,
+                    authorAvatar: post.authorAvatar,
+                    authorCollege: post.authorCollege,
+                    createdAt: post.createdAt,
+                    campusSpot: post.campusSpot,
+                    caption: post.content,
+                    isAnonymous: Boolean(post.isAnonymous),
+                    initialLikes: post.likes,
+                    initialLikedByMe: post.likedByMe,
+                    initialReposts: post.reposts,
+                    initialRepostedByMe: post.repostedByMe,
+                    initialBookmarked: post.bookmarked,
+                    initialRepliesCount: post.replies.length,
+                  }}
+                />
               )}
 
               {post.campusSpot && (

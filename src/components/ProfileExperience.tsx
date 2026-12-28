@@ -35,6 +35,7 @@ import {
 } from "lucide-react";
 import { AvatarGallery } from "@/components/AvatarGallery";
 import { CreatePostModal } from "@/components/CreatePostModal";
+import { CampusSnapCard } from "@/components/MediaLightbox";
 import { PostMediaViewer } from "@/components/PostMediaViewer";
 import {
   PhotoOwnerMenu,
@@ -788,6 +789,7 @@ export function ProfileExperience() {
                 alt={`${profile.firstName} ${profile.lastName} avatar`}
                 width={80}
                 height={80}
+                loading="eager"
                 unoptimized={shouldUnoptimizeImage(profile.avatarUrl)}
                 className="h-16 w-16 shrink-0 rounded-full bg-zinc-900 object-cover ring-2 ring-white/15 sm:h-20 sm:w-20"
               />
@@ -1120,33 +1122,58 @@ export function ProfileExperience() {
                                   className="mt-3"
                                   videoMaxHeightClass="max-h-[420px]"
                                   imageMaxHeightClass="max-h-[460px]"
+                                  lightboxMeta={{
+                                    postId: post.id,
+                                    authorName: `${profile.firstName} ${profile.lastName}`,
+                                    authorHandle: profile.handle,
+                                    authorAvatar: profile.avatarUrl,
+                                    authorCollege: profile.college,
+                                    createdAt: post.createdAt,
+                                    campusSpot: post.campusSpot,
+                                    caption: post.content,
+                                    postHref: `/post/${encodeURIComponent(post.id)}`,
+                                    isAnonymous: Boolean(post.isAnonymous),
+                                    initialLikes: post.likes,
+                                    initialLikedByMe: post.likedByMe,
+                                    initialReposts: post.reposts,
+                                    initialRepostedByMe: post.repostedByMe,
+                                    initialBookmarked: post.bookmarked,
+                                    initialRepliesCount: post.replies.length,
+                                  }}
                                 />
                               )}
 
                               {post.imageGradient && !post.mediaUrl && (
-                                <div
-                                  className={cn(
-                                    "relative mt-3 overflow-hidden rounded-2xl bg-gradient-to-br p-4 text-white",
-                                    post.imageGradient
-                                  )}
-                                >
-                                  <div className="pointer-events-none absolute inset-0 bg-black/30" />
-                                  <div className="relative flex items-center justify-between text-xs font-semibold">
-                                    <span>
-                                      {post.imageLabel ?? "Campus Snap"}
-                                    </span>
-                                    {post.campusSpot && (
-                                      <span className="inline-flex items-center gap-1">
-                                        <MapPin
-                                          aria-hidden="true"
-                                          className="h-3.5 w-3.5"
-                                          strokeWidth={1.5}
-                                        />
-                                        {post.campusSpot}
-                                      </span>
-                                    )}
-                                  </div>
-                                </div>
+                                <CampusSnapCard
+                                  gradient={post.imageGradient}
+                                  label={post.imageLabel ?? "Campus Snap"}
+                                  campusSpot={post.campusSpot}
+                                  authorLabel={
+                                    post.isAnonymous
+                                      ? "Anonymous Angelite"
+                                      : `${profile.firstName} ${profile.lastName} (${profile.college})`
+                                  }
+                                  compact
+                                  className="mt-3"
+                                  lightboxMeta={{
+                                    postId: post.id,
+                                    authorName: `${profile.firstName} ${profile.lastName}`,
+                                    authorHandle: profile.handle,
+                                    authorAvatar: profile.avatarUrl,
+                                    authorCollege: profile.college,
+                                    createdAt: post.createdAt,
+                                    campusSpot: post.campusSpot,
+                                    caption: post.content,
+                                    postHref: `/post/${encodeURIComponent(post.id)}`,
+                                    isAnonymous: Boolean(post.isAnonymous),
+                                    initialLikes: post.likes,
+                                    initialLikedByMe: post.likedByMe,
+                                    initialReposts: post.reposts,
+                                    initialRepostedByMe: post.repostedByMe,
+                                    initialBookmarked: post.bookmarked,
+                                    initialRepliesCount: post.replies.length,
+                                  }}
+                                />
                               )}
 
                               <div className="mt-3 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">

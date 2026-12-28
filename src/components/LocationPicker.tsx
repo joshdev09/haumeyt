@@ -9,8 +9,13 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { Check, ChevronDown, MapPin, Plus } from "lucide-react";
+import {
+  AnimatePresence,
+  motion,
+  useDragControls,
+  useReducedMotion,
+} from "framer-motion";
+import { Check, ChevronDown, MapPin, Plus, X } from "lucide-react";
 import { SearchInputWithDissolve } from "@/components/SearchInputWithDissolve";
 import { CAMPUS_SPOTS } from "@/lib/constants";
 import { cn, playAsmrSfx } from "@/lib/utils";
@@ -538,5 +543,349 @@ export function LocationPicker({
           document.body
         )}
     </div>
+  );
+}
+
+export interface LocationPickerModalProps {
+  open: boolean;
+  value: string;
+  onSelect: (nextLocation: string) => void;
+  onClear?: () => void;
+  onClose: () => void;
+  options?: readonly string[];
+  title?: string;
+  placeholder?: string;
+}
+
+export function LocationPickerModal({
+  open,
+  value,
+  onSelect,
+  onClear,
+  onClose,
+  options = CAMPUS_SPOTS,
+  title = "Add Location",
+  placeholder = "Search campus spots or type a place...",
+}: LocationPickerModalProps) {
+  const prefersReducedMotion = useReducedMotion();
+  const dragControls = useDragControls();
+  const titleId = useId();
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const [query, setQuery] = useState("");
+  const [activeIndex, setActiveIndex] = useState(0);
+
+  const normalizedQuery = useMemo(
+    () => query.trim().replace(/\s+/g, " "),
+    [query]
+  );
+
+  const matchesExactPreset = useMemo(() => {
+    if (!normalizedQuery) return false;
+    const lower = normalizedQuery.toLowerCase();
+    return options.some((opt) => opt.toLowerCase() === lower);
+  }, [normalizedQuery, options]);
+
+  const isCurrentValueCustom = useMemo(() => {
+    const trimmedValue = value.trim();
+    if (!trimmedValue) return false;
+    const lower = trimmedValue.toLowerCase();
+    return !options.some((opt) => opt.toLowerCase() === lower);
+  }, [options, value]);
+
+  const filteredPresets = useMemo(() => {
+    if (!normalizedQuery) return [...options];
+    const lower = normalizedQuery.toLowerCase();
+    return options.filter((opt) => opt.toLowerCase().includes(lower));
+  }, [normalizedQuery, options]);
+
+  const items = useMemo<PickerItem[]>(() => {
+    const list: PickerItem[] = [];
+    if (normalizedQuery && !matchesExactPreset) {
+      list.push({
+        kind: "custom",
+        value: normalizedQuery,
+        label: normalizedQuery,
+      });
+    } else if (!normalizedQuery && isCurrentValueCustom) {
+      list.push({
+        kind: "current-custom",
+        value: value.trim(),
+        label: value.trim(),
+      });
+    }
+    for (const spot of filteredPresets) {
+      list.push({
+        kind: "preset",
+        value: spot,
+        label: spot,
+      });
+    }
+    return list;
+  }, [
+    filteredPresets,
+    isCurrentValueCustom,
+    matchesExactPreset,
+    normalizedQuery,
+    value,
+  ]);
+
+  const safeActiveIndex =
+    items.length > 0 ? Math.min(activeIndex, items.length - 1) : -1;
+
+  const commitSelection = useCallback(
+    (nextLocation: string) => {
+      const cleaned = nextLocation.trim().replace(/\s+/g, " ");
+      if (!cleaned) return;
+      playAsmrSfx("select");
+      onSelect(cleaned);
+    },
+    [onSelect]
+  );
+
+  useEffect(() => {
+    if (!open) return;
+
+    const rafId = requestAnimationFrame(() => {
+      inputRef.current?.focus({ preventScroll: true });
+    });
+
+    const handleKeyDownCapture = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDownCapture, true);
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener("keydown", handleKeyDownCapture, true);
+      setQuery("");
+      setActiveIndex(0);
+    };
+  }, [onClose, open]);
+
+  const handleInputKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "ArrowDown") {
+      if (items.length === 0) return;
+      event.preventDefault();
+      setActiveIndex((prev) =>
+        (Math.min(prev, items.length - 1) + 1) % items.length
+      );
+      return;
+    }
+
+    if (event.key === "ArrowUp") {
+      if (items.length === 0) return;
+      event.preventDefault();
+      setActiveIndex((prev) =>
+        (Math.min(prev, items.length - 1) - 1 + items.length) % items.length
+      );
+      return;
+    }
+
+    if (event.key === "Enter") {
+      event.preventDefault();
+      const chosen =
+        safeActiveIndex >= 0 ? items[safeActiveIndex] : undefined;
+      if (chosen) {
+        commitSelection(chosen.value);
+      } else if (normalizedQuery) {
+        commitSelection(normalizedQuery);
+      }
+    }
+  };
+
+  if (typeof document === "undefined") {
+    return null;
+  }
+
+  return createPortal(
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: prefersReducedMotion ? 0 : 0.16 }}
+          onClick={onClose}
+          className="fixed inset-0 z-[90] flex items-end justify-center bg-zinc-950/60 p-0 backdrop-blur-xs sm:items-center sm:p-4"
+        >
+          <motion.div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={titleId}
+            drag="y"
+            dragListener={false}
+            dragControls={dragControls}
+            dragConstraints={{ top: 0, bottom: 0 }}
+            dragElastic={{ top: 0.04, bottom: 0.65 }}
+            onDragEnd={(_, info) => {
+              if (info.offset.y > 100 || info.velocity.y > 450) {
+                playAsmrSfx("tap");
+                onClose();
+              }
+            }}
+            initial={
+              prefersReducedMotion
+                ? { opacity: 1 }
+                : { opacity: 0, y: 20, scale: 0.98 }
+            }
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={
+              prefersReducedMotion
+                ? { opacity: 0 }
+                : { opacity: 0, y: 120, scale: 0.98 }
+            }
+            transition={{
+              duration: prefersReducedMotion ? 0 : 0.2,
+              ease: [0.22, 1, 0.36, 1],
+            }}
+            onClick={(event) => event.stopPropagation()}
+            className="flex max-h-[85dvh] w-full max-w-md flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:max-h-[calc(100dvh-2rem)] sm:rounded-3xl"
+          >
+            {/* Header (hold & slide down on mobile to dismiss) */}
+            <div
+              onPointerDown={(event) => {
+                if (typeof window === "undefined" || window.innerWidth >= 640) {
+                  return;
+                }
+                if ((event.target as HTMLElement).closest("button")) return;
+                dragControls.start(event);
+              }}
+              className="flex shrink-0 cursor-grab touch-none select-none flex-col items-center border-b border-zinc-200/80 px-4 py-2.5 active:cursor-grabbing sm:cursor-auto sm:touch-auto sm:py-3"
+            >
+              <span
+                aria-hidden="true"
+                className="mb-2 h-1 w-10 rounded-full bg-zinc-300 sm:hidden"
+              />
+              <div className="relative flex min-h-[44px] w-full items-center justify-center">
+                <h2
+                  id={titleId}
+                  className="text-base font-bold tracking-tight text-zinc-950"
+                >
+                  {title}
+                </h2>
+                <button
+                  type="button"
+                  aria-label="Close location picker"
+                  onClick={() => {
+                    playAsmrSfx("tap");
+                    onClose();
+                  }}
+                  className="absolute top-1/2 right-0 flex h-11 w-11 min-h-[44px] min-w-[44px] -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-zinc-100 text-zinc-900 transition hover:bg-zinc-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                >
+                  <X aria-hidden="true" className="h-5 w-5" strokeWidth={1.6} />
+                </button>
+              </div>
+            </div>
+
+            {/* Search Input */}
+            <div className="shrink-0 space-y-2 px-4 pt-3.5 pb-2.5">
+              <SearchInputWithDissolve
+                inputRef={inputRef}
+                value={query}
+                onValueChange={(nextValue) => {
+                  setQuery(nextValue);
+                  setActiveIndex(0);
+                }}
+                onKeyDown={handleInputKeyDown}
+                placeholder={placeholder}
+                aria-label="Search or type a campus location"
+                clearLabel="Clear location search"
+                inputClassName="min-h-[44px] w-full rounded-full border border-transparent bg-zinc-100 pr-10 pl-10 text-base text-zinc-950 placeholder:text-zinc-600 focus:border-[#7B1113]/40 focus:bg-white sm:text-sm"
+                overlayClassName="text-base sm:text-sm"
+              />
+
+              {value.trim() && onClear && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    playAsmrSfx("tap");
+                    onClear();
+                  }}
+                  className="inline-flex min-h-[40px] w-full cursor-pointer items-center justify-between rounded-2xl bg-rose-50 px-3.5 py-2 text-xs font-semibold text-[#7B1113] transition hover:bg-rose-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                >
+                  <span className="truncate">
+                    Current: {value.trim()}
+                  </span>
+                  <span className="shrink-0 underline">Remove</span>
+                </button>
+              )}
+            </div>
+
+            {/* Location Options List (No Visible Scrollbar) */}
+            <div className="no-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-[max(1rem,env(safe-area-inset-bottom))] sm:pb-4">
+              {items.length === 0 ? (
+                <p className="px-3 py-8 text-center text-xs font-medium text-zinc-600">
+                  No matching campus spots found. Type any location above and press Enter.
+                </p>
+              ) : (
+                <div role="listbox" aria-label="Campus locations" className="space-y-1">
+                  {items.map((item, idx) => {
+                    const isSelected =
+                      value.trim().toLowerCase() === item.value.toLowerCase();
+                    const isHighlighted = idx === safeActiveIndex;
+                    return (
+                      <button
+                        key={`${item.kind}-${item.value}`}
+                        type="button"
+                        role="option"
+                        aria-selected={isSelected}
+                        onMouseEnter={() => setActiveIndex(idx)}
+                        onClick={() => commitSelection(item.value)}
+                        className={cn(
+                          "flex min-h-[48px] w-full cursor-pointer items-center gap-3 rounded-2xl px-2.5 py-2 text-left transition focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#7B1113]",
+                          isHighlighted ? "bg-zinc-100" : "hover:bg-zinc-50"
+                        )}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={cn(
+                            "flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition",
+                            isSelected
+                              ? "bg-[#7B1113] text-white"
+                              : "bg-zinc-100 text-[#7B1113]"
+                          )}
+                        >
+                          {item.kind === "custom" ? (
+                            <Plus className="h-4.5 w-4.5" strokeWidth={1.75} />
+                          ) : (
+                            <MapPin className="h-4.5 w-4.5" strokeWidth={1.6} />
+                          )}
+                        </span>
+
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-semibold text-zinc-950">
+                            {item.kind === "custom"
+                              ? `Use "${item.label}"`
+                              : item.label}
+                          </p>
+                          <p className="truncate text-xs text-zinc-600">
+                            {item.kind === "custom"
+                              ? "Add custom location"
+                              : "Holy Angel University"}
+                          </p>
+                        </div>
+
+                        {isSelected && (
+                          <Check
+                            aria-hidden="true"
+                            className="h-4.5 w-4.5 shrink-0 text-[#7B1113]"
+                            strokeWidth={2}
+                          />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>,
+    document.body
   );
 }

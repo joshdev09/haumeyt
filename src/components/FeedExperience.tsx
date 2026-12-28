@@ -21,7 +21,6 @@ import {
   ArrowUpRight,
   Bookmark,
   Calendar,
-  Camera,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -46,6 +45,7 @@ import {
 } from "lucide-react";
 import { CreatePostModal } from "@/components/CreatePostModal";
 import { HolographicMusicTwinCard } from "@/components/HolographicMusicTwinCard";
+import { CampusSnapCard } from "@/components/MediaLightbox";
 import { PostMediaViewer } from "@/components/PostMediaViewer";
 import {
   PostOwnerMenu,
@@ -76,7 +76,6 @@ import {
 } from "@/lib/utils";
 import type {
   FeedPost,
-  FreedomWallCategory,
   MusicTwinProfile,
   PostReply,
   PostVisibility,
@@ -137,33 +136,6 @@ const FEED_TABS: Array<{ id: FeedTab; label: string }> = [
   { id: "snap", label: "Campus Snaps" },
 ];
 
-const FREEDOM_CATEGORIES: Array<{
-  id: FreedomWallCategory;
-  label: string;
-  badgeClass: string;
-}> = [
-  {
-    id: "confession",
-    label: "Confession",
-    badgeClass: "border-rose-200 bg-rose-50 text-rose-800",
-  },
-  {
-    id: "rant",
-    label: "Rant",
-    badgeClass: "border-amber-200 bg-amber-50 text-amber-800",
-  },
-  {
-    id: "insight",
-    label: "Insight",
-    badgeClass: "border-indigo-200 bg-indigo-50 text-indigo-800",
-  },
-  {
-    id: "lifestyle",
-    label: "Lifestyle",
-    badgeClass: "border-emerald-200 bg-emerald-50 text-emerald-800",
-  },
-];
-
 type StoryReactionId = "heart" | "flame" | "coffee" | "star" | "cheer";
 
 const STORY_REACTIONS: ReadonlyArray<{
@@ -182,13 +154,6 @@ const STORY_REACTIONS: ReadonlyArray<{
 function getReactionMeta(reactionId: StoryReactionId) {
   return (
     STORY_REACTIONS.find((item) => item.id === reactionId) ?? STORY_REACTIONS[0]
-  );
-}
-
-function getCategoryMeta(category?: FreedomWallCategory) {
-  return (
-    FREEDOM_CATEGORIES.find((item) => item.id === category) ??
-    FREEDOM_CATEGORIES[3]
   );
 }
 
@@ -503,9 +468,6 @@ export function FeedExperience() {
   const [hasMorePosts, setHasMorePosts] = useState(false);
   const [loadingMorePosts, setLoadingMorePosts] = useState(false);
   const [activeTab, setActiveTab] = useState<FeedTab>("for-you");
-  const [freedomFilter, setFreedomFilter] = useState<
-    FreedomWallCategory | "all"
-  >("all");
   const [spotFilter, setSpotFilter] = useState<string | null>(null);
   const [hashtagFilter, setHashtagFilter] = useState<string | null>(null);
 
@@ -552,7 +514,6 @@ export function FeedExperience() {
       }
 
       setActiveTab("for-you");
-      setFreedomFilter("all");
       setSpotFilter(null);
       setHashtagFilter(null);
       setOpenReplies((prev) => ({ ...prev, [postId]: true }));
@@ -1817,13 +1778,6 @@ export function FeedExperience() {
       if (activeTab === "freedom-wall" && post.kind !== "freedom-wall") {
         return false;
       }
-      if (
-        activeTab === "freedom-wall" &&
-        freedomFilter !== "all" &&
-        post.category !== freedomFilter
-      ) {
-        return false;
-      }
       if (activeTab === "snap" && post.kind !== "snap") {
         return false;
       }
@@ -1839,7 +1793,7 @@ export function FeedExperience() {
       }
       return true;
     });
-  }, [activeTab, freedomFilter, hashtagFilter, posts, spotFilter]);
+  }, [activeTab, hashtagFilter, posts, spotFilter]);
 
   const trendingHashtags = useMemo(() => {
     const stats = new Map<
@@ -1960,6 +1914,7 @@ export function FeedExperience() {
                           alt={`${currentUser.firstName} avatar`}
                           width={84}
                           height={84}
+                          loading="eager"
                           unoptimized
                           className="h-full w-full rounded-full object-cover"
                         />
@@ -2090,6 +2045,7 @@ export function FeedExperience() {
                 alt={currentUser.firstName}
                 width={40}
                 height={40}
+                loading="eager"
                 unoptimized
                 className="h-10 w-10 shrink-0 rounded-full object-cover"
               />
@@ -2152,50 +2108,6 @@ export function FeedExperience() {
               })}
             </div>
 
-            {activeTab === "freedom-wall" && (
-              <div
-                role="group"
-                aria-label="Filter Freedom Wall posts"
-                className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5"
-              >
-                <button
-                  type="button"
-                  aria-pressed={freedomFilter === "all"}
-                  onClick={() => {
-                    playAsmrSfx("tap");
-                    setFreedomFilter("all");
-                  }}
-                  className={cn(
-                    "min-h-[36px] shrink-0 rounded-full border px-3 py-1 text-xs font-semibold transition",
-                    freedomFilter === "all"
-                      ? "border-zinc-900 bg-zinc-950 text-white"
-                      : "border-zinc-300 bg-white text-zinc-700 hover:border-zinc-500"
-                  )}
-                >
-                  All Wall Posts
-                </button>
-                {FREEDOM_CATEGORIES.map((cat) => (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    aria-pressed={freedomFilter === cat.id}
-                    onClick={() => {
-                      playAsmrSfx("tap");
-                      setFreedomFilter(cat.id);
-                    }}
-                    className={cn(
-                      "min-h-[36px] shrink-0 rounded-full border px-3 py-1 text-xs font-semibold transition",
-                      freedomFilter === cat.id
-                        ? cat.badgeClass
-                        : "border-zinc-300 bg-white text-zinc-700 hover:border-zinc-500"
-                    )}
-                  >
-                    {cat.label}
-                  </button>
-                ))}
-              </div>
-            )}
-
             {(spotFilter || hashtagFilter) && (
               <div className="flex items-center justify-between gap-2 rounded-2xl border border-zinc-200/80 bg-white px-3.5 py-2 text-xs shadow-2xs">
                 <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-zinc-600">
@@ -2247,24 +2159,33 @@ export function FeedExperience() {
                   initial={{ opacity: 0, y: 8 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0 }}
-                  className="rounded-3xl border border-dashed border-zinc-300 bg-white p-8 text-center"
+                  className="flex flex-col items-center px-6 py-16 text-center"
                 >
                   <MessageCircle
                     aria-hidden="true"
-                    className="mx-auto mb-2 h-6 w-6 text-zinc-600"
+                    className="h-9 w-9 text-zinc-500"
                     strokeWidth={1.5}
                   />
-                  <p className="text-sm font-semibold text-zinc-900">
+                  <p className="mt-3.5 text-base font-semibold tracking-tight text-zinc-950">
                     No posts match this filter yet
                   </p>
-                  <p className="mt-1 text-xs text-zinc-600">
+                  <p className="mt-1.5 max-w-xs text-sm text-zinc-600">
                     Be the first Angelite to drop an update here.
                   </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playAsmrSfx("tap");
+                      setComposerOpen(true);
+                    }}
+                    className="mt-5 inline-flex min-h-[44px] cursor-pointer items-center justify-center rounded-full bg-[#7B1113] px-5 text-sm font-semibold text-white transition hover:bg-[#5E0D0F] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                  >
+                    Create a post
+                  </button>
                 </motion.div>
               ) : (
                 filteredPosts.map((post) => {
                   const isAnon = Boolean(post.isAnonymous);
-                  const categoryMeta = getCategoryMeta(post.category);
                   const isRepliesOpen = Boolean(openReplies[post.id]);
                   const isReposted = Boolean(repostedByMe[post.id]);
                   const activeReplyTarget = replyingTo[post.id] ?? null;
@@ -2368,13 +2289,8 @@ export function FeedExperience() {
                           </div>
                         </div>
 
-                        {/* Category / Kind Label + Owner 3-Dot Menu */}
+                        {/* Kind Label + Owner 3-Dot Menu */}
                         <div className="flex shrink-0 items-center gap-1">
-                          {post.kind === "freedom-wall" && (
-                            <span className="text-[11px] font-medium text-zinc-600">
-                              {categoryMeta.label}
-                            </span>
-                          )}
                           {post.kind === "snap" && (
                             <span className="text-[11px] font-medium text-zinc-600">
                               Snap
@@ -2440,48 +2356,57 @@ export function FeedExperience() {
                                 ? post.content.slice(0, 120)
                                 : "Campus post photo"
                             }
+                            lightboxMeta={{
+                              postId: post.id,
+                              authorName: post.authorName,
+                              authorHandle: post.authorHandle,
+                              authorAvatar: post.authorAvatar,
+                              authorCollege: post.authorCollege,
+                              createdAt: post.createdAt,
+                              campusSpot: post.campusSpot,
+                              caption: post.content,
+                              postHref: `/post/${encodeURIComponent(post.id)}`,
+                              isAnonymous: isAnon,
+                              initialLikes: post.likes,
+                              initialLikedByMe: post.likedByMe,
+                              initialReposts: post.reposts,
+                              initialRepostedByMe: post.repostedByMe,
+                              initialBookmarked: post.bookmarked,
+                              initialRepliesCount: post.replies.length,
+                            }}
                           />
                         )}
 
                         {/* Optional Gradient Snap Card */}
                         {post.imageGradient && !post.mediaUrl && (
-                          <div
-                            className={cn(
-                              "relative overflow-hidden rounded-2xl bg-gradient-to-br p-4 text-white shadow-inner sm:p-5",
-                              post.imageGradient
-                            )}
-                          >
-                            <div className="editorial-grid-bg pointer-events-none absolute inset-0 opacity-30" />
-                            <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/55 via-black/25 to-black/35" />
-                            <div className="relative flex min-h-[140px] flex-col justify-between gap-4 sm:min-h-[168px]">
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="inline-flex items-center gap-1.5 rounded-full bg-black/45 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-md">
-                                  <Camera
-                                    aria-hidden="true"
-                                    className="h-3 w-3 text-white"
-                                    strokeWidth={1.5}
-                                  />
-                                  HAU Campus Snap
-                                </span>
-                                {post.campusSpot && (
-                                  <span className="inline-flex items-center gap-1 rounded-full bg-black/40 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-md">
-                                    <MapPin aria-hidden="true" className="h-3 w-3" strokeWidth={1.5} />
-                                    {post.campusSpot}
-                                  </span>
-                                )}
-                              </div>
-                              <div>
-                                <p className="text-base font-bold tracking-tight text-white sm:text-lg">
-                                  {post.imageLabel ?? "Live around HAU"}
-                                </p>
-                                <p className="mt-0.5 text-xs text-white/95">
-                                  {isAnon
-                                    ? "Anonymous Angelite"
-                                    : `${post.authorName} (${post.authorCollege})`}
-                                </p>
-                              </div>
-                            </div>
-                          </div>
+                          <CampusSnapCard
+                            gradient={post.imageGradient}
+                            label={post.imageLabel ?? "Live around HAU"}
+                            campusSpot={post.campusSpot}
+                            authorLabel={
+                              isAnon
+                                ? "Anonymous Angelite"
+                                : `${post.authorName} (${post.authorCollege})`
+                            }
+                            lightboxMeta={{
+                              postId: post.id,
+                              authorName: post.authorName,
+                              authorHandle: post.authorHandle,
+                              authorAvatar: post.authorAvatar,
+                              authorCollege: post.authorCollege,
+                              createdAt: post.createdAt,
+                              campusSpot: post.campusSpot,
+                              caption: post.content,
+                              postHref: `/post/${encodeURIComponent(post.id)}`,
+                              isAnonymous: isAnon,
+                              initialLikes: post.likes,
+                              initialLikedByMe: post.likedByMe,
+                              initialReposts: post.reposts,
+                              initialRepostedByMe: post.repostedByMe,
+                              initialBookmarked: post.bookmarked,
+                              initialRepliesCount: post.replies.length,
+                            }}
+                          />
                         )}
 
                         {/* Optional Inline Campus Spot (hashtags remain inline inside post text only) */}
@@ -2848,7 +2773,7 @@ export function FeedExperience() {
         {/* Sticky Right Campus Pulse Rail (lg+ Desktop) */}
         <aside
           aria-label="Campus highlights"
-          className="no-scrollbar sticky top-6 hidden max-h-[calc(100dvh-1.5rem)] w-80 shrink-0 space-y-4 overflow-y-auto overscroll-contain pb-6 lg:block xl:w-[336px]"
+          className="no-scrollbar sticky top-4 -mx-4 hidden max-h-[calc(100dvh-1rem)] w-[352px] shrink-0 space-y-4 overflow-y-auto overscroll-contain px-4 pt-2 pb-6 lg:block xl:w-[368px]"
         >
           {/* 1. Quick Tap ID Card */}
           <Link
@@ -2921,7 +2846,7 @@ export function FeedExperience() {
             </div>
 
             {trendingHashtags.length === 0 ? (
-              <p className="rounded-2xl border border-dashed border-zinc-300 bg-zinc-50 px-3 py-4 text-center text-xs text-zinc-700">
+              <p className="px-2 py-4 text-center text-xs text-zinc-600">
                 Add a hashtag to your post to start a campus trend.
               </p>
             ) : (

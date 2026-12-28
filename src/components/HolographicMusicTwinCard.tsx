@@ -16,6 +16,98 @@ interface HolographicMusicTwinCardProps {
   musicTwinsUnlocked: boolean;
 }
 
+function CompactMatchRing({
+  percent,
+  reducedMotion,
+}: {
+  percent: number | null;
+  reducedMotion: boolean;
+}) {
+  const radius = 25;
+  const circumference = 2 * Math.PI * radius;
+
+  if (percent === null) {
+    return (
+      <div
+        role="img"
+        aria-label="Set up your Music Card to unlock match score"
+        className="relative flex h-12 w-12 shrink-0 items-center justify-center"
+      >
+        <svg
+          aria-hidden="true"
+          className="h-12 w-12 -rotate-90"
+          viewBox="0 0 60 60"
+        >
+          <circle
+            cx="30"
+            cy="30"
+            r={radius}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="4"
+            className="text-white/20"
+          />
+        </svg>
+        <Music2
+          aria-hidden="true"
+          className="absolute h-4 w-4 text-zinc-200"
+          strokeWidth={1.6}
+        />
+      </div>
+    );
+  }
+
+  const offset = circumference - (percent / 100) * circumference;
+
+  return (
+    <div
+      role="img"
+      aria-label={`${percent}% music match`}
+      className="relative flex h-12 w-12 shrink-0 items-center justify-center"
+    >
+      <svg
+        aria-hidden="true"
+        className="h-12 w-12 -rotate-90"
+        viewBox="0 0 60 60"
+      >
+        <circle
+          cx="30"
+          cy="30"
+          r={radius}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="4.5"
+          className="text-white/15"
+        />
+        <motion.circle
+          cx="30"
+          cy="30"
+          r={radius}
+          fill="none"
+          stroke={percent >= 90 ? "#34D399" : "#F87171"}
+          strokeWidth="4.5"
+          strokeLinecap="round"
+          strokeDasharray={circumference}
+          initial={
+            reducedMotion
+              ? { strokeDashoffset: offset }
+              : { strokeDashoffset: circumference }
+          }
+          animate={{ strokeDashoffset: offset }}
+          transition={
+            reducedMotion
+              ? { duration: 0 }
+              : { duration: 0.7, ease: [0.22, 1, 0.36, 1] }
+          }
+        />
+      </svg>
+      <span className="absolute text-xs font-bold text-white tabular-nums">
+        {percent}%
+      </span>
+    </div>
+  );
+}
+
 export function HolographicMusicTwinCard({
   topMusicTwin,
   musicTwinLoaded,
@@ -63,7 +155,7 @@ export function HolographicMusicTwinCard({
       style={{ perspective: "900px" }}
       onPointerMove={handlePointerMove}
       onPointerLeave={handlePointerLeave}
-      className="py-0.5"
+      className="py-1"
     >
       <motion.div
         ref={cardRef}
@@ -122,37 +214,19 @@ export function HolographicMusicTwinCard({
 
             {/* High-Contrast Content Layer */}
             <div className="relative z-10">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="inline-flex items-center gap-2 text-sm font-bold tracking-tight text-white">
-                  <Music2
-                    aria-hidden="true"
-                    className="h-4 w-4 text-emerald-300"
-                    strokeWidth={1.75}
-                  />
-                  <span>Top Music Twin</span>
-                </h2>
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <h2 className="inline-flex items-center gap-2 text-sm font-bold tracking-tight text-white">
+                    <Music2
+                      aria-hidden="true"
+                      className="h-4 w-4 text-emerald-300"
+                      strokeWidth={1.75}
+                    />
+                    <span>Top Music Twin</span>
+                  </h2>
 
-                {!musicTwinLoaded ? (
-                  <SkeletonBlock dark className="h-5 w-20 rounded-full" />
-                ) : topMusicTwin ? (
-                  musicTwinsUnlocked && topMusicTwin.matchPercent >= 0 ? (
-                    <span className="rounded-full border border-emerald-400/50 bg-emerald-950/90 px-2.5 py-0.5 text-xs font-bold text-emerald-200 tabular-nums">
-                      {topMusicTwin.matchPercent}% Match
-                    </span>
-                  ) : (
-                    <span className="rounded-full border border-white/25 bg-white/15 px-2.5 py-0.5 text-xs font-semibold text-zinc-100">
-                      Set up to unlock
-                    </span>
-                  )
-                ) : null}
-              </div>
-
-              <SkeletonReveal
-                loading={!musicTwinLoaded}
-                label="Loading top Music Twin..."
-                skeleton={
-                  <div className="mt-3 space-y-3">
-                    <div className="flex items-center gap-3">
+                  {!musicTwinLoaded ? (
+                    <div className="mt-3 flex items-center gap-3">
                       <SkeletonBlock
                         dark
                         className="h-11 w-11 shrink-0 rounded-full"
@@ -162,15 +236,10 @@ export function HolographicMusicTwinCard({
                           dark
                           className="h-3.5 w-28 rounded-full"
                         />
-                        <SkeletonBlock dark className="h-3 w-40 rounded-full" />
+                        <SkeletonBlock dark className="h-3 w-36 rounded-full" />
                       </div>
                     </div>
-                    <SkeletonBlock dark className="h-14 w-full rounded-2xl" />
-                  </div>
-                }
-              >
-                {topMusicTwin ? (
-                  <>
+                  ) : topMusicTwin ? (
                     <div className="mt-3 flex items-center gap-3">
                       <Image
                         src={topMusicTwin.avatarUrl}
@@ -191,7 +260,35 @@ export function HolographicMusicTwinCard({
                         </p>
                       </div>
                     </div>
+                  ) : null}
+                </div>
 
+                {!musicTwinLoaded ? (
+                  <SkeletonBlock
+                    dark
+                    className="h-12 w-12 shrink-0 rounded-full"
+                  />
+                ) : topMusicTwin ? (
+                  <CompactMatchRing
+                    percent={
+                      musicTwinsUnlocked && topMusicTwin.matchPercent >= 0
+                        ? topMusicTwin.matchPercent
+                        : null
+                    }
+                    reducedMotion={Boolean(prefersReducedMotion)}
+                  />
+                ) : null}
+              </div>
+
+              <SkeletonReveal
+                loading={!musicTwinLoaded}
+                label="Loading top Music Twin..."
+                skeleton={
+                  <SkeletonBlock dark className="mt-3 h-14 w-full rounded-2xl" />
+                }
+              >
+                {topMusicTwin ? (
+                  <>
                     <div className="mt-3 flex items-center gap-2.5 rounded-2xl border border-white/20 bg-black/65 p-2.5 text-white backdrop-blur-md transition group-hover:border-white/35 group-hover:bg-black/75">
                       {topMusicTwin.topTrack.artworkUrl ? (
                         <Image

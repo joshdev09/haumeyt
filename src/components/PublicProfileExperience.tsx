@@ -329,6 +329,7 @@ export function PublicProfileExperience() {
                 alt={`${profile.firstName} ${profile.lastName} avatar`}
                 width={80}
                 height={80}
+                loading="eager"
                 unoptimized={shouldUnoptimizeImage(profile.avatarUrl)}
                 className="h-16 w-16 shrink-0 rounded-full bg-zinc-900 object-cover ring-2 ring-white/15 sm:h-20 sm:w-20"
               />
@@ -635,6 +636,24 @@ export function PublicProfileExperience() {
                               post.imageLabel ??
                               `Post photo by ${profile.firstName} ${profile.lastName}`
                             }
+                            lightboxMeta={{
+                              postId: post.id,
+                              authorName: `${profile.firstName} ${profile.lastName}`,
+                              authorHandle: profile.handle,
+                              authorAvatar: profile.avatarUrl,
+                              authorCollege: profile.college,
+                              createdAt: post.createdAt,
+                              campusSpot: post.campusSpot,
+                              caption: post.content,
+                              postHref: `/post/${encodeURIComponent(post.id)}`,
+                              isAnonymous: Boolean(post.isAnonymous),
+                              initialLikes: post.likes,
+                              initialLikedByMe: post.likedByMe,
+                              initialReposts: post.reposts,
+                              initialRepostedByMe: post.repostedByMe,
+                              initialBookmarked: post.bookmarked,
+                              initialRepliesCount: post.replies.length,
+                            }}
                           />
                         </div>
                       )}

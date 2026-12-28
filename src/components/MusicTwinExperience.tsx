@@ -503,6 +503,7 @@ function YourMusicCard({
                 alt={fullName}
                 width={56}
                 height={56}
+                loading="eager"
                 unoptimized={shouldUnoptimizeImage(profile.avatarUrl)}
                 style={{
                   boxShadow: `0 0 0 2px rgba(${resolvedAccent.r}, ${resolvedAccent.g}, ${resolvedAccent.b}, 0.55)`,
@@ -3414,6 +3415,7 @@ export function MusicTwinExperience() {
             alt={`${activeProfile.firstName} ${activeProfile.lastName}`}
             width={44}
             height={44}
+            loading="eager"
             unoptimized={shouldUnoptimizeImage(activeProfile.avatarUrl)}
             className="h-11 w-11 rounded-full object-cover ring-2 ring-zinc-300 transition group-hover:ring-[#7B1113]"
           />

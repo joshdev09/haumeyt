@@ -10,10 +10,6 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(self.clients.claim());
 });
 
-self.addEventListener("fetch", () => {
-  // Pass all requests straight through to the network.
-});
-
 self.addEventListener("push", (event) => {
   let payload = {
     title: "HAUmeyt",

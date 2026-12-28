@@ -1,24 +1,32 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { createPortal } from "react-dom";
 import Image from "next/image";
 import Link from "next/link";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
+  ArrowUpRight,
   Camera,
   Check,
-  Copy,
   EyeOff,
   Link2,
+  Loader2,
   MapPin,
   MessageCircle,
   Repeat2,
-  Send,
   Share2,
   X,
 } from "lucide-react";
 import { SearchInputWithDissolve } from "@/components/SearchInputWithDissolve";
 import { SkeletonBlock, SkeletonReveal } from "@/components/SkeletonReveal";
+import { shouldUnoptimizeImage } from "@/lib/mediaUtils";
 import { cn, playAsmrSfx } from "@/lib/utils";
 import type { FeedPost, ShareRecipient } from "@/types";
 
@@ -30,6 +38,10 @@ export interface SharePostModalProps {
   onAnnounce?: (message: string) => void;
 }
 
+const subscribeNoop = () => () => {};
+const getCanNativeShare = () =>
+  typeof navigator !== "undefined" && typeof navigator.share === "function";
+
 export function SharePostModal({
   post,
   isReposted,
@@ -38,6 +50,12 @@ export function SharePostModal({
   onAnnounce,
 }: SharePostModalProps) {
   const prefersReducedMotion = useReducedMotion();
+  const canNativeShare = useSyncExternalStore(
+    subscribeNoop,
+    getCanNativeShare,
+    () => false
+  );
+
   const [recipients, setRecipients] = useState<ShareRecipient[]>([]);
   const [recipientsLoading, setRecipientsLoading] = useState(false);
   const [recipientQuery, setRecipientQuery] = useState("");
@@ -53,6 +71,17 @@ export function SharePostModal({
   const [actionError, setActionError] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const isOpen = Boolean(post);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [isOpen]);
+
   useEffect(() => {
     if (!post) return;
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -65,6 +94,12 @@ export function SharePostModal({
       window.removeEventListener("keydown", handleKeyDown);
     };
   }, [onClose, post]);
+
+  useEffect(() => {
+    if (!actionError) return;
+    const timer = window.setTimeout(() => setActionError(null), 4500);
+    return () => window.clearTimeout(timer);
+  }, [actionError]);
 
   useEffect(() => {
     return () => {
@@ -119,12 +154,11 @@ export function SharePostModal({
   }, [recipientQuery, recipients]);
 
   const isAnon = Boolean(post?.isAnonymous);
+  const postPath = post ? `/post/${encodeURIComponent(post.id)}` : "";
   const postUrl =
     post && typeof window !== "undefined"
-      ? `${window.location.origin}/#post-${post.id}`
-      : post
-        ? `/#post-${post.id}`
-        : "";
+      ? `${window.location.origin}${postPath}`
+      : postPath;
 
   const activeSentMap = post && sentPostId === post.id ? sentMap : {};
   const hasSentAny = Object.values(activeSentMap).some(Boolean);
@@ -223,15 +257,44 @@ export function SharePostModal({
     }
   };
 
-  return (
+  const handleNativeShare = async () => {
+    if (!post || typeof navigator === "undefined" || typeof navigator.share !== "function") {
+      return;
+    }
+    playAsmrSfx("click");
+    const authorLabel = isAnon ? "Anonymous Angelite" : post.authorName;
+    try {
+      await navigator.share({
+        title: `${authorLabel} on HAUmeyt`,
+        text: post.content,
+        url: postUrl,
+      });
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") {
+        return;
+      }
+      setActionError("Unable to open device share sheet.");
+    }
+  };
+
+  if (typeof document === "undefined") {
+    return null;
+  }
+
+  const showImageThumb = Boolean(
+    post?.mediaUrl && post.mediaType !== "video"
+  );
+
+  return createPortal(
     <AnimatePresence>
       {post && (
         <motion.div
           initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0 }}
           animate={{ opacity: 1 }}
-          exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: prefersReducedMotion ? 0 : 0.18 }}
           onClick={onClose}
-          className="fixed inset-0 z-50 flex items-end justify-center bg-zinc-950/55 p-3 backdrop-blur-xs sm:items-center sm:p-4"
+          className="fixed inset-0 z-[75] flex items-end justify-center bg-zinc-950/55 p-0 backdrop-blur-xs sm:items-center sm:p-4"
         >
           <motion.div
             role="dialog"
@@ -240,302 +303,432 @@ export function SharePostModal({
             initial={
               prefersReducedMotion
                 ? { opacity: 1 }
-                : { opacity: 0, scale: 0.96, y: 12 }
+                : { opacity: 0, y: 24, scale: 0.98 }
             }
-            animate={
-              prefersReducedMotion
-                ? { opacity: 1 }
-                : { opacity: 1, scale: 1, y: 0 }
-            }
+            animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={
               prefersReducedMotion
                 ? { opacity: 0 }
-                : { opacity: 0, scale: 0.96, y: 10 }
+                : { opacity: 0, y: 18, scale: 0.98 }
             }
-            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+            transition={{
+              duration: prefersReducedMotion ? 0 : 0.22,
+              ease: [0.22, 1, 0.36, 1],
+            }}
             onClick={(e) => e.stopPropagation()}
-            className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-3xl border border-zinc-200 bg-white shadow-2xl"
+            className="flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:max-h-[calc(100dvh-2rem)] sm:rounded-3xl"
           >
-            <div className="sticky top-0 z-10 flex items-center justify-between border-b border-zinc-100 bg-white/95 px-5 py-4 backdrop-blur-xs">
-              <div className="flex items-center gap-2.5">
-                <span
-                  aria-hidden="true"
-                  className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#7B1113]/10 text-[#7B1113]"
-                >
-                  <Share2 className="h-5 w-5" strokeWidth={1.5} />
-                </span>
-                <div>
-                  <h2
-                    id="share-post-modal-title"
-                    className="text-base font-bold text-zinc-950"
-                  >
-                    Share on HAUmeyt
-                  </h2>
-                  <p className="text-xs text-zinc-700">
-                    Send directly to classmates in chat, repost, or share to your story.
-                  </p>
-                </div>
-              </div>
+            {/* Mobile Drag Handle + Minimal Header */}
+            <div className="relative flex shrink-0 flex-col items-center border-b border-zinc-200/80 px-4 pt-2.5 pb-3 sm:pt-3.5">
+              <span
+                aria-hidden="true"
+                className="mb-2.5 h-1 w-10 rounded-full bg-zinc-300 sm:hidden"
+              />
+              <h2
+                id="share-post-modal-title"
+                className="text-base font-bold tracking-tight text-zinc-950"
+              >
+                Share
+              </h2>
               <button
                 type="button"
                 onClick={onClose}
-                aria-label="Close share post dialog"
-                className="flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full text-zinc-600 transition hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                aria-label="Close share dialog"
+                className="absolute top-2.5 right-3 flex h-11 w-11 min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full bg-zinc-100 text-zinc-900 transition hover:bg-zinc-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] sm:top-2"
               >
-                <X aria-hidden="true" className="h-4 w-4" strokeWidth={1.5} />
+                <X aria-hidden="true" className="h-5 w-5" strokeWidth={1.6} />
               </button>
             </div>
 
-            <div className="space-y-4 p-5">
-              {/* Post Preview */}
-              <div className="rounded-2xl border border-zinc-200 bg-zinc-50 p-3.5">
-                <div className="mb-1 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-1.5 font-semibold text-zinc-950">
-                    {isAnon && (
-                      <EyeOff
-                        aria-hidden="true"
-                        className="h-3.5 w-3.5 text-zinc-700"
-                        strokeWidth={1.5}
-                      />
-                    )}
-                    <span>{isAnon ? "Anonymous Angelite" : post.authorName}</span>
-                    {!isAnon && (
-                      <span className="font-medium text-zinc-600">
-                        · {post.authorCollege}
-                      </span>
-                    )}
-                  </div>
-                  {post.campusSpot && (
-                    <span className="inline-flex items-center gap-1 text-zinc-700">
-                      <MapPin
-                        aria-hidden="true"
-                        className="h-3.5 w-3.5 text-[#7B1113]"
-                        strokeWidth={1.5}
-                      />
-                      <span>{post.campusSpot}</span>
+            {/* Scrollable Body */}
+            <div className="no-scrollbar flex-1 space-y-5 overflow-y-auto overscroll-contain px-4 pt-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:px-5 sm:pb-5">
+              {/* Section 1: Quick Share to Feed Card */}
+              <div className="rounded-2xl bg-zinc-100/85 p-3.5">
+                <div className="flex items-start gap-3">
+                  {showImageThumb && post.mediaUrl ? (
+                    <Image
+                      src={post.mediaUrl}
+                      alt=""
+                      aria-hidden="true"
+                      width={44}
+                      height={44}
+                      unoptimized={shouldUnoptimizeImage(post.mediaUrl)}
+                      className="h-11 w-11 shrink-0 rounded-xl object-cover"
+                    />
+                  ) : isAnon ? (
+                    <span
+                      aria-hidden="true"
+                      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-white"
+                    >
+                      <EyeOff className="h-5 w-5" strokeWidth={1.5} />
                     </span>
+                  ) : (
+                    <Image
+                      src={post.authorAvatar}
+                      alt=""
+                      aria-hidden="true"
+                      width={44}
+                      height={44}
+                      unoptimized={shouldUnoptimizeImage(post.authorAvatar)}
+                      className="h-11 w-11 shrink-0 rounded-full object-cover"
+                    />
                   )}
+
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs">
+                      <span className="font-semibold text-zinc-950">
+                        {isAnon ? "Anonymous Angelite" : post.authorName}
+                      </span>
+                      {!isAnon && (
+                        <span className="font-medium text-zinc-600">
+                          {post.authorCollege}
+                        </span>
+                      )}
+                      {post.campusSpot && (
+                        <span className="inline-flex items-center gap-0.5 text-zinc-700">
+                          <MapPin
+                            aria-hidden="true"
+                            className="h-3 w-3 text-[#7B1113]"
+                            strokeWidth={1.6}
+                          />
+                          <span>{post.campusSpot}</span>
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 line-clamp-2 text-sm leading-snug text-zinc-800">
+                      {post.content}
+                    </p>
+                  </div>
                 </div>
-                <p className="line-clamp-2 text-sm leading-relaxed text-zinc-900">
-                  {post.content}
-                </p>
+
+                <div className="mt-3 flex justify-end">
+                  <button
+                    type="button"
+                    aria-pressed={isReposted}
+                    onClick={() => {
+                      playAsmrSfx("click");
+                      onToggleRepost(post.id);
+                      onAnnounce?.(
+                        isReposted
+                          ? "Removed repost from your feed."
+                          : "Shared to your HAUmeyt feed."
+                      );
+                    }}
+                    className={cn(
+                      "inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-full px-5 text-sm font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] sm:w-auto",
+                      isReposted
+                        ? "border border-emerald-700/30 bg-emerald-50 text-emerald-900 hover:bg-emerald-100"
+                        : "bg-[#7B1113] text-white hover:bg-[#5E0D0F]"
+                    )}
+                  >
+                    {isReposted ? (
+                      <>
+                        <Check aria-hidden="true" className="h-4 w-4" strokeWidth={1.75} />
+                        <span>Reposted</span>
+                      </>
+                    ) : (
+                      <>
+                        <Repeat2 aria-hidden="true" className="h-4 w-4" strokeWidth={1.75} />
+                        <span>Share to Feed</span>
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
 
-              {/* Send to HAUmeyt Chat */}
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-900">
-                    <MessageCircle
-                      aria-hidden="true"
-                      className="h-3.5 w-3.5 text-[#7B1113]"
-                      strokeWidth={1.5}
-                    />
-                    <span>Send to HAUmeyt Chat</span>
-                  </p>
+              {/* Section 2: Send in Messages (Horizontal Avatar Rail) */}
+              <section aria-label="Send in Messages" className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-semibold text-zinc-700">
+                    Send in Messages
+                  </h3>
                   {hasSentAny && (
                     <Link
                       href="/messages"
                       onClick={onClose}
-                      className="text-xs font-semibold text-[#7B1113] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                      className="inline-flex min-h-[32px] items-center rounded-full px-2 text-xs font-semibold text-[#7B1113] transition hover:bg-[#7B1113]/8 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
                     >
                       Open Messages
                     </Link>
                   )}
                 </div>
 
-                <SearchInputWithDissolve
-                  value={recipientQuery}
-                  onValueChange={setRecipientQuery}
-                  placeholder="Search HAU classmates..."
-                  aria-label="Search HAU classmates"
-                  clearLabel="Clear classmate search"
-                  inputClassName="min-h-[44px] w-full rounded-xl border border-zinc-300 bg-zinc-50 pr-10 pl-10 text-base text-zinc-950 placeholder:text-zinc-500 focus:border-zinc-950 focus:bg-white sm:text-sm"
-                  overlayClassName="text-base sm:text-sm"
-                />
+                <div className="space-y-2">
+                  <SearchInputWithDissolve
+                    value={recipientQuery}
+                    onValueChange={setRecipientQuery}
+                    placeholder="Search "
+                    aria-label="Search HAU classmates"
+                    clearLabel="Clear classmate search"
+                    inputClassName="min-h-[44px] w-full rounded-full border border-transparent bg-zinc-100 pr-10 pl-10 text-base text-zinc-950 placeholder:text-zinc-600 focus:border-[#7B1113]/40 focus:bg-white sm:text-sm"
+                    overlayClassName="text-base sm:text-sm"
+                  />
 
-                <input
-                  type="text"
-                  maxLength={140}
-                  value={messageNote}
-                  onChange={(e) => setMessageNote(e.target.value)}
-                  placeholder="Add an optional note to send with this post..."
-                  aria-label="Optional message note"
-                  className="min-h-[44px] w-full rounded-xl border border-zinc-300 bg-zinc-50 px-3 py-2 text-base text-zinc-950 placeholder:text-zinc-500 outline-none focus:border-zinc-950 focus:bg-white sm:text-sm"
-                />
+                  <input
+                    type="text"
+                    maxLength={140}
+                    value={messageNote}
+                    onChange={(e) => setMessageNote(e.target.value)}
+                    placeholder="Add a message (optional)..."
+                    aria-label="Optional message note"
+                    className="min-h-[44px] w-full rounded-full border border-transparent bg-zinc-100 px-4 py-2 text-base text-zinc-950 placeholder:text-zinc-600 outline-none transition focus:border-[#7B1113]/40 focus:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] sm:text-sm"
+                  />
+                </div>
 
-                <div className="max-h-52 space-y-1.5 overflow-y-auto pr-0.5">
-                  <SkeletonReveal
-                    loading={recipientsLoading && recipients.length === 0}
-                    label="Loading classmates..."
-                    skeleton={
-                      <div className="space-y-2">
-                        {[0, 1, 2].map((idx) => (
-                          <div
-                            key={idx}
-                            className="flex items-center gap-3 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-2.5"
-                          >
-                            <SkeletonBlock className="h-9 w-9 shrink-0 rounded-full" />
-                            <div className="min-w-0 flex-1 space-y-1.5">
-                              <SkeletonBlock className="h-3.5 w-28 rounded-full" />
-                              <SkeletonBlock className="h-3 w-20 rounded-full" />
-                            </div>
-                            <SkeletonBlock className="h-8 w-16 shrink-0 rounded-full" />
-                          </div>
-                        ))}
-                      </div>
-                    }
-                  >
-                    {filteredRecipients.length === 0 ? (
-                    <p className="rounded-2xl border border-dashed border-zinc-300 bg-zinc-50 px-3 py-4 text-center text-xs text-zinc-700">
+                <SkeletonReveal
+                  loading={recipientsLoading && recipients.length === 0}
+                  label="Loading classmates..."
+                  skeleton={
+                    <div className="no-scrollbar flex gap-3 overflow-x-auto py-1">
+                      {[0, 1, 2, 3].map((idx) => (
+                        <div
+                          key={idx}
+                          className="flex min-w-[74px] flex-col items-center gap-1.5"
+                        >
+                          <SkeletonBlock className="h-14 w-14 rounded-full" />
+                          <SkeletonBlock className="h-3 w-12 rounded-full" />
+                          <SkeletonBlock className="h-2.5 w-8 rounded-full" />
+                        </div>
+                      ))}
+                    </div>
+                  }
+                >
+                  {filteredRecipients.length === 0 ? (
+                    <p className="py-5 text-center text-xs font-medium text-zinc-600">
                       No matching HAU classmates found.
                     </p>
                   ) : (
-                    filteredRecipients.map((recipient) => {
-                      const isSent = Boolean(activeSentMap[recipient.email]);
-                      const isSending = sendingEmail === recipient.email;
-                      return (
-                        <div
-                          key={recipient.email}
-                          className="flex items-center justify-between gap-2.5 rounded-2xl border border-zinc-200 p-2.5"
-                        >
-                          <div className="flex min-w-0 items-center gap-2.5">
-                            <Image
-                              src={recipient.avatarUrl}
-                              alt={`${recipient.firstName} ${recipient.lastName}`}
-                              width={36}
-                              height={36}
-                              unoptimized
-                              className="h-9 w-9 shrink-0 rounded-full object-cover ring-1 ring-zinc-200"
-                            />
-                            <div className="min-w-0">
-                              <p className="truncate text-xs font-semibold text-zinc-950 sm:text-sm">
-                                {recipient.firstName} {recipient.lastName}
-                              </p>
-                              <p className="truncate text-xs text-zinc-600">
-                                {recipient.handle} · {recipient.college}
-                              </p>
-                            </div>
-                          </div>
-
+                    <div className="no-scrollbar -mx-1 flex gap-2.5 overflow-x-auto overscroll-contain px-1 py-1">
+                      {filteredRecipients.map((recipient) => {
+                        const isSent = Boolean(activeSentMap[recipient.email]);
+                        const isSending = sendingEmail === recipient.email;
+                        const fullName = `${recipient.firstName} ${recipient.lastName}`;
+                        return (
                           <button
+                            key={recipient.email}
                             type="button"
                             disabled={isSending || isSent}
                             aria-busy={isSending}
-                            onClick={() => handleSendToChat(recipient)}
-                            className={cn(
-                              "inline-flex min-h-[40px] shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] disabled:cursor-default",
+                            aria-label={
                               isSent
-                                ? "border border-emerald-300 bg-emerald-50 text-emerald-900"
-                                : "bg-[#7B1113] text-white hover:bg-[#610d0f] disabled:opacity-60"
-                            )}
+                                ? `Sent to ${fullName}`
+                                : `Send to ${fullName}`
+                            }
+                            onClick={() => void handleSendToChat(recipient)}
+                            className="group flex min-h-[44px] w-[76px] shrink-0 cursor-pointer flex-col items-center rounded-2xl p-1 text-center transition hover:bg-zinc-100/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] disabled:cursor-default disabled:hover:bg-transparent"
                           >
-                            {isSent ? (
-                              <>
-                                <Check aria-hidden="true" className="h-3.5 w-3.5" strokeWidth={1.5} />
-                                <span>Sent</span>
-                              </>
-                            ) : (
-                              <>
-                                <Send aria-hidden="true" className="h-3.5 w-3.5" strokeWidth={1.5} />
-                                <span>{isSending ? "Sending..." : "Send"}</span>
-                              </>
-                            )}
+                            <span className="relative flex h-14 w-14 items-center justify-center">
+                              <Image
+                                src={recipient.avatarUrl}
+                                alt=""
+                                aria-hidden="true"
+                                width={56}
+                                height={56}
+                                unoptimized={shouldUnoptimizeImage(
+                                  recipient.avatarUrl
+                                )}
+                                className={cn(
+                                  "h-14 w-14 rounded-full object-cover ring-2 transition",
+                                  isSent
+                                    ? "ring-emerald-700"
+                                    : "ring-zinc-200 group-hover:ring-[#7B1113]"
+                                )}
+                              />
+                              {isSent && (
+                                <span
+                                  aria-hidden="true"
+                                  className="absolute right-0 bottom-0 flex h-5 w-5 items-center justify-center rounded-full bg-emerald-700 text-white ring-2 ring-white"
+                                >
+                                  <Check className="h-3 w-3" strokeWidth={2.25} />
+                                </span>
+                              )}
+                              {isSending && (
+                                <span
+                                  aria-hidden="true"
+                                  className="absolute inset-0 flex items-center justify-center rounded-full bg-zinc-950/45 text-white"
+                                >
+                                  <Loader2
+                                    className="h-5 w-5 animate-spin"
+                                    strokeWidth={2}
+                                  />
+                                </span>
+                              )}
+                            </span>
+                            <span className="mt-1.5 w-full truncate text-xs font-semibold text-zinc-900">
+                              {recipient.firstName}
+                            </span>
+                            <span
+                              className={cn(
+                                "w-full truncate text-[11px] font-medium",
+                                isSent ? "text-emerald-800" : "text-zinc-600"
+                              )}
+                            >
+                              {isSent ? "Sent" : recipient.college}
+                            </span>
                           </button>
-                        </div>
-                      );
-                    })
+                        );
+                      })}
+                    </div>
                   )}
-                  </SkeletonReveal>
+                </SkeletonReveal>
+              </section>
+
+              {/* Transient Error Alert */}
+              <AnimatePresence>
+                {actionError && (
+                  <motion.p
+                    role="alert"
+                    initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: -4 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0 }}
+                    className="rounded-2xl bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-900"
+                  >
+                    {actionError}
+                  </motion.p>
+                )}
+              </AnimatePresence>
+
+              {/* Section 3: Share to (Circular Quick Actions) */}
+              <section aria-label="Share to" className="space-y-3 border-t border-zinc-200/80 pt-4">
+                <h3 className="text-xs font-semibold text-zinc-700">
+                  Share to
+                </h3>
+                <div className="grid grid-cols-4 gap-2">
+                  {/* Your Story */}
+                  <button
+                    type="button"
+                    disabled={sharingStory || storyShared}
+                    aria-busy={sharingStory}
+                    onClick={() => void handleShareToStory()}
+                    className="group flex min-h-[44px] cursor-pointer flex-col items-center gap-1.5 rounded-2xl p-1 text-center transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] disabled:cursor-default"
+                  >
+                    <span
+                      className={cn(
+                        "flex h-12 w-12 items-center justify-center rounded-full transition",
+                        storyShared
+                          ? "bg-emerald-700 text-white"
+                          : "bg-zinc-100 text-zinc-900 group-hover:bg-zinc-200"
+                      )}
+                    >
+                      {sharingStory ? (
+                        <Loader2
+                          aria-hidden="true"
+                          className="h-5 w-5 animate-spin"
+                          strokeWidth={1.75}
+                        />
+                      ) : storyShared ? (
+                        <Check aria-hidden="true" className="h-5 w-5" strokeWidth={2} />
+                      ) : (
+                        <Camera aria-hidden="true" className="h-5 w-5" strokeWidth={1.5} />
+                      )}
+                    </span>
+                    <span
+                      className={cn(
+                        "text-xs font-medium leading-tight",
+                        storyShared ? "text-emerald-800" : "text-zinc-900"
+                      )}
+                    >
+                      {storyShared ? "Shared" : "Your Story"}
+                    </span>
+                  </button>
+
+                  {/* Copy Link */}
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyInternalLink()}
+                    className="group flex min-h-[44px] cursor-pointer flex-col items-center gap-1.5 rounded-2xl p-1 text-center transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                  >
+                    <span
+                      className={cn(
+                        "flex h-12 w-12 items-center justify-center rounded-full transition",
+                        copiedLink
+                          ? "bg-emerald-700 text-white"
+                          : "bg-zinc-100 text-zinc-900 group-hover:bg-zinc-200"
+                      )}
+                    >
+                      {copiedLink ? (
+                        <Check aria-hidden="true" className="h-5 w-5" strokeWidth={2} />
+                      ) : (
+                        <Link2 aria-hidden="true" className="h-5 w-5" strokeWidth={1.5} />
+                      )}
+                    </span>
+                    <span
+                      className={cn(
+                        "text-xs font-medium leading-tight",
+                        copiedLink ? "text-emerald-800" : "text-zinc-900"
+                      )}
+                    >
+                      {copiedLink ? "Copied" : "Copy Link"}
+                    </span>
+                  </button>
+
+                  {/* Messages */}
+                  <Link
+                    href="/messages"
+                    onClick={() => {
+                      playAsmrSfx("tap");
+                      onClose();
+                    }}
+                    className="group flex min-h-[44px] cursor-pointer flex-col items-center gap-1.5 rounded-2xl p-1 text-center transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                  >
+                    <span className="flex h-12 w-12 items-center justify-center rounded-full bg-zinc-100 text-zinc-900 transition group-hover:bg-zinc-200">
+                      <MessageCircle
+                        aria-hidden="true"
+                        className="h-5 w-5"
+                        strokeWidth={1.5}
+                      />
+                    </span>
+                    <span className="text-xs font-medium leading-tight text-zinc-900">
+                      Messages
+                    </span>
+                  </Link>
+
+                  {/* More (Native Share) or View Post */}
+                  {canNativeShare ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleNativeShare()}
+                      className="group flex min-h-[44px] cursor-pointer flex-col items-center gap-1.5 rounded-2xl p-1 text-center transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                    >
+                      <span className="flex h-12 w-12 items-center justify-center rounded-full bg-zinc-100 text-zinc-900 transition group-hover:bg-zinc-200">
+                        <Share2
+                          aria-hidden="true"
+                          className="h-5 w-5"
+                          strokeWidth={1.5}
+                        />
+                      </span>
+                      <span className="text-xs font-medium leading-tight text-zinc-900">
+                        More
+                      </span>
+                    </button>
+                  ) : (
+                    <Link
+                      href={postPath}
+                      onClick={() => {
+                        playAsmrSfx("tap");
+                        onClose();
+                      }}
+                      className="group flex min-h-[44px] cursor-pointer flex-col items-center gap-1.5 rounded-2xl p-1 text-center transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                    >
+                      <span className="flex h-12 w-12 items-center justify-center rounded-full bg-zinc-100 text-zinc-900 transition group-hover:bg-zinc-200">
+                        <ArrowUpRight
+                          aria-hidden="true"
+                          className="h-5 w-5"
+                          strokeWidth={1.5}
+                        />
+                      </span>
+                      <span className="text-xs font-medium leading-tight text-zinc-900">
+                        View Post
+                      </span>
+                    </Link>
+                  )}
                 </div>
-              </div>
-
-              {actionError && (
-                <p
-                  role="alert"
-                  className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-900"
-                >
-                  {actionError}
-                </p>
-              )}
-
-              {/* Quick In-Website Actions */}
-              <div className="grid grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  aria-pressed={isReposted}
-                  onClick={() => {
-                    onToggleRepost(post.id);
-                    onAnnounce?.(
-                      isReposted
-                        ? "Removed repost from your feed."
-                        : "Reposted to your HAUmeyt feed."
-                    );
-                  }}
-                  className={cn(
-                    "inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-2xl border px-3 py-2.5 text-xs font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]",
-                    isReposted
-                      ? "border-emerald-300 bg-emerald-50 text-emerald-900"
-                      : "border-zinc-300 bg-white text-zinc-900 hover:border-zinc-500 hover:bg-zinc-50"
-                  )}
-                >
-                  <Repeat2 aria-hidden="true" className="h-4 w-4" strokeWidth={1.5} />
-                  <span>{isReposted ? "Reposted" : "Repost to Feed"}</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={sharingStory || storyShared}
-                  aria-busy={sharingStory}
-                  onClick={handleShareToStory}
-                  className={cn(
-                    "inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-2xl border px-3 py-2.5 text-xs font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] disabled:cursor-default",
-                    storyShared
-                      ? "border-emerald-300 bg-emerald-50 text-emerald-900"
-                      : "border-zinc-300 bg-white text-zinc-900 hover:border-zinc-500 hover:bg-zinc-50"
-                  )}
-                >
-                  {storyShared ? (
-                    <>
-                      <Check aria-hidden="true" className="h-4 w-4" strokeWidth={1.5} />
-                      <span>Shared to Story</span>
-                    </>
-                  ) : (
-                    <>
-                      <Camera aria-hidden="true" className="h-4 w-4 text-[#7B1113]" strokeWidth={1.5} />
-                      <span>{sharingStory ? "Sharing..." : "Share to Story"}</span>
-                    </>
-                  )}
-                </button>
-              </div>
-
-              {/* Internal HAUmeyt Post Link */}
-              <div className="flex items-center justify-between gap-2 rounded-2xl border border-zinc-200 bg-zinc-50 p-1.5 pl-3">
-                <span className="inline-flex min-w-0 flex-1 items-center gap-1.5 text-xs font-medium text-zinc-700">
-                  <Link2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-zinc-500" strokeWidth={1.5} />
-                  <span className="truncate">{postUrl}</span>
-                </span>
-                <button
-                  type="button"
-                  onClick={handleCopyInternalLink}
-                  className="inline-flex min-h-[40px] shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-zinc-300 bg-white px-3 text-xs font-semibold text-zinc-900 transition hover:border-zinc-500 hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
-                >
-                  {copiedLink ? (
-                    <>
-                      <Check aria-hidden="true" className="h-3.5 w-3.5 text-emerald-700" strokeWidth={1.5} />
-                      <span>Copied</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy aria-hidden="true" className="h-3.5 w-3.5" strokeWidth={1.5} />
-                      <span>Copy Link</span>
-                    </>
-                  )}
-                </button>
-              </div>
+              </section>
             </div>
           </motion.div>
         </motion.div>
       )}
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body
   );
 }

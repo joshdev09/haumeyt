@@ -8,12 +8,11 @@ import {
   EyeOff,
   ImagePlus,
   MapPin,
-  Palette,
   RefreshCw,
   Send,
   X,
 } from "lucide-react";
-import { LocationPicker } from "@/components/LocationPicker";
+import { LocationPickerModal } from "@/components/LocationPicker";
 import { VISIBILITY_OPTIONS } from "@/components/PostOwnerMenu";
 import {
   compressImageForUpload,
@@ -36,66 +35,30 @@ import type {
   UserProfile,
 } from "@/types";
 
-export interface SnapGradientOption {
-  id: string;
-  label: string;
-  gradient: string;
+function inferFreedomWallCategory(
+  hashtags: string[],
+  fallback?: FreedomWallCategory
+): FreedomWallCategory {
+  for (const raw of hashtags) {
+    const tag = raw.replace(/^#+/, "").trim().toLowerCase();
+    if (tag === "rant" || tag === "rants") return "rant";
+    if (
+      tag === "insight" ||
+      tag === "insights" ||
+      tag === "advice" ||
+      tag === "wisdom" ||
+      tag === "tip" ||
+      tag === "tips"
+    ) {
+      return "insight";
+    }
+    if (tag === "lifestyle" || tag === "life") return "lifestyle";
+    if (tag === "confession" || tag === "confessions" || tag === "confess") {
+      return "confession";
+    }
+  }
+  return fallback ?? "confession";
 }
-
-const SNAP_GRADIENTS: SnapGradientOption[] = [
-  {
-    id: "maroon-gold",
-    label: "HAU Sunset",
-    gradient: "from-[#7B1113] via-rose-800 to-amber-500",
-  },
-  {
-    id: "matcha-calm",
-    label: "Matcha Calm",
-    gradient: "from-emerald-800 via-teal-600 to-lime-500",
-  },
-  {
-    id: "midnight-soc",
-    label: "Midnight SOC",
-    gradient: "from-slate-950 via-indigo-900 to-violet-600",
-  },
-  {
-    id: "courtside-heat",
-    label: "Courtside",
-    gradient: "from-amber-700 via-orange-600 to-rose-600",
-  },
-  {
-    id: "velvet-pop",
-    label: "Velvet Pop",
-    gradient: "from-fuchsia-700 via-pink-600 to-orange-400",
-  },
-];
-
-const FREEDOM_CATEGORIES: Array<{
-  id: FreedomWallCategory;
-  label: string;
-  badgeClass: string;
-}> = [
-  {
-    id: "confession",
-    label: "Confession",
-    badgeClass: "border-rose-200 bg-rose-50 text-rose-800",
-  },
-  {
-    id: "rant",
-    label: "Rant",
-    badgeClass: "border-amber-200 bg-amber-50 text-amber-800",
-  },
-  {
-    id: "insight",
-    label: "Insight",
-    badgeClass: "border-indigo-200 bg-indigo-50 text-indigo-800",
-  },
-  {
-    id: "lifestyle",
-    label: "Lifestyle",
-    badgeClass: "border-emerald-200 bg-emerald-50 text-emerald-800",
-  },
-];
 
 type UploadPhase = "idle" | "optimizing" | "uploading" | "done" | "error";
 
@@ -128,6 +91,7 @@ function CreatePostModalInner({
   const prefersReducedMotion = useReducedMotion();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const previewUrlRef = useRef<string | null>(null);
   const pendingFileRef = useRef<{
@@ -139,9 +103,6 @@ function CreatePostModalInner({
 
   const [kind, setKind] = useState<PostKind>(editingPost?.kind ?? "feed");
   const [content, setContent] = useState(editingPost?.content ?? "");
-  const [category, setCategory] = useState<FreedomWallCategory>(
-    editingPost?.category ?? "confession"
-  );
   const [isAnonymous, setIsAnonymous] = useState(
     editingPost ? Boolean(editingPost.isAnonymous) : true
   );
@@ -149,16 +110,7 @@ function CreatePostModalInner({
     editingPost?.visibility ?? "public"
   );
   const [spot, setSpot] = useState(editingPost?.campusSpot ?? "");
-  const [showLocationPicker, setShowLocationPicker] = useState(
-    Boolean(editingPost?.campusSpot)
-  );
-  const [gradient, setGradient] = useState(
-    editingPost?.imageGradient ?? SNAP_GRADIENTS[0].gradient
-  );
-  const [includeCard, setIncludeCard] = useState(
-    Boolean(editingPost?.imageGradient && !editingPost?.mediaUrl)
-  );
-  const [cardLabel, setCardLabel] = useState(editingPost?.imageLabel ?? "");
+  const [locationModalOpen, setLocationModalOpen] = useState(false);
 
   const [mediaUrl, setMediaUrl] = useState<string | null>(
     editingPost?.mediaUrl ?? null
@@ -197,6 +149,8 @@ function CreatePostModalInner({
     setUploadProgress(0);
     setMediaError(null);
     setCanRetryUpload(false);
+    if (fileInputRef.current) fileInputRef.current.value = "";
+    if (cameraInputRef.current) cameraInputRef.current.value = "";
   }, [revokePreview]);
 
   useEffect(() => {
@@ -227,14 +181,14 @@ function CreatePostModalInner({
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !locationModalOpen) {
         event.preventDefault();
         handleClose();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [handleClose, open]);
+  }, [handleClose, locationModalOpen, open]);
 
   const startUpload = useCallback(
     async (
@@ -260,7 +214,6 @@ function CreatePostModalInner({
       setCanRetryUpload(false);
       setMediaUrl(null);
       setMediaType(resolvedMediaType);
-      setIncludeCard(false);
       setUploadProgress(0);
 
       if (existingPreviewUrl) {
@@ -435,8 +388,11 @@ function CreatePostModalInner({
 
   const isUploading = uploadPhase === "optimizing" || uploadPhase === "uploading";
   const hasMedia = Boolean(mediaPreview || mediaUrl);
-  const canSubmit =
-    Boolean(content.trim() || mediaUrl) && !isSubmitting && !isUploading;
+  const hasContentOrMedia =
+    kind === "snap" && !isEditing
+      ? Boolean(mediaUrl)
+      : Boolean(content.trim() || mediaUrl);
+  const canSubmit = hasContentOrMedia && !isSubmitting && !isUploading;
 
   const placeholder = useMemo(() => {
     if (kind === "freedom-wall") {
@@ -458,15 +414,11 @@ function CreatePostModalInner({
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const trimmed = content.trim();
-    if ((!trimmed && !mediaUrl) || isSubmitting || isUploading) return;
+    if (!hasContentOrMedia || isSubmitting || isUploading) return;
 
     setIsSubmitting(true);
     const isAnon = kind === "freedom-wall" && isAnonymous;
     const trimmedSpot = spot.trim() || undefined;
-    const defaultStampLabel = trimmedSpot
-      ? `${trimmedSpot} • Live Snap`
-      : "Live around HAU";
-    const shouldAttachCard = !mediaUrl && (kind === "snap" || includeCard);
     const finalHashtags = extractPostHashtags({
       content: trimmed,
       hashtags: undefined,
@@ -475,15 +427,18 @@ function CreatePostModalInner({
 
     if (isEditing && editingPost) {
       const targetPostId = editingPost.id;
+      const preserveLegacyCard = !mediaUrl && Boolean(editingPost.imageGradient);
       const updatePayload = {
         content: trimmed,
         campusSpot: trimmedSpot ?? "",
         visibility,
         mediaUrl: mediaUrl ?? null,
         mediaType: mediaUrl ? (mediaType ?? "image") : null,
-        imageGradient: shouldAttachCard ? gradient : null,
-        imageLabel: shouldAttachCard
-          ? cardLabel.trim() || defaultStampLabel
+        imageGradient: preserveLegacyCard
+          ? (editingPost.imageGradient ?? null)
+          : null,
+        imageLabel: preserveLegacyCard
+          ? (editingPost.imageLabel ?? null)
           : null,
       };
 
@@ -495,10 +450,8 @@ function CreatePostModalInner({
         hashtags: finalHashtags.length > 0 ? finalHashtags : undefined,
         mediaUrl: mediaUrl ?? undefined,
         mediaType: mediaUrl ? (mediaType ?? "image") : undefined,
-        imageGradient: shouldAttachCard ? gradient : undefined,
-        imageLabel: shouldAttachCard
-          ? cardLabel.trim() || defaultStampLabel
-          : undefined,
+        imageGradient: preserveLegacyCard ? editingPost.imageGradient : undefined,
+        imageLabel: preserveLegacyCard ? editingPost.imageLabel : undefined,
       };
 
       playAsmrSfx("select");
@@ -544,7 +497,10 @@ function CreatePostModalInner({
 
     const payload = {
       kind,
-      category: kind === "freedom-wall" ? category : "lifestyle",
+      category:
+        kind === "freedom-wall"
+          ? inferFreedomWallCategory(finalHashtags, editingPost?.category)
+          : "lifestyle",
       isAnonymous: isAnon,
       authorName: `${currentUser.firstName} ${currentUser.lastName}`,
       authorHandle: currentUser.handle,
@@ -556,10 +512,8 @@ function CreatePostModalInner({
       hashtags: finalHashtags,
       mediaUrl: mediaUrl ?? undefined,
       mediaType: mediaUrl ? (mediaType ?? "image") : undefined,
-      imageGradient: shouldAttachCard ? gradient : undefined,
-      imageLabel: shouldAttachCard
-        ? cardLabel.trim() || defaultStampLabel
-        : undefined,
+      imageGradient: undefined,
+      imageLabel: undefined,
       visibility,
     };
 
@@ -597,10 +551,8 @@ function CreatePostModalInner({
     playAsmrSfx("select");
     onPostCreated(optimisticPost);
     setContent("");
-    setCardLabel("");
-    setIncludeCard(false);
     setSpot("");
-    setShowLocationPicker(false);
+    setLocationModalOpen(false);
     setVisibility("public");
     clearMedia();
     onDraftChange("");
@@ -645,7 +597,8 @@ function CreatePostModalInner({
   };
 
   return (
-    <AnimatePresence>
+    <>
+      <AnimatePresence>
       {open && (
         <motion.div
           initial={{ opacity: 0 }}
@@ -697,7 +650,7 @@ function CreatePostModalInner({
 
             <form
               onSubmit={handleSubmit}
-              className="max-h-[82dvh] space-y-4 overflow-y-auto px-4 py-3.5 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:px-5 sm:py-4"
+              className="no-scrollbar max-h-[82dvh] space-y-4 overflow-y-auto overscroll-contain px-4 py-3.5 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:px-5 sm:py-4"
             >
               {/* Author & Mode Switcher */}
               <div className="space-y-3">
@@ -727,19 +680,27 @@ function CreatePostModalInner({
                     </p>
                     {spot.trim() && (
                       <div className="mt-0.5 flex items-center gap-1 text-xs text-zinc-600">
-                        <MapPin
-                          aria-hidden="true"
-                          className="h-3 w-3 shrink-0 text-[#7B1113]"
-                          strokeWidth={1.5}
-                        />
-                        <span className="truncate">{spot}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            playAsmrSfx("tap");
+                            setLocationModalOpen(true);
+                          }}
+                          className="inline-flex min-w-0 cursor-pointer items-center gap-1 rounded-full pr-1 text-left transition hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
+                        >
+                          <MapPin
+                            aria-hidden="true"
+                            className="h-3 w-3 shrink-0 text-[#7B1113]"
+                            strokeWidth={1.5}
+                          />
+                          <span className="truncate">{spot}</span>
+                        </button>
                         <button
                           type="button"
                           aria-label="Remove location"
                           onClick={() => {
                             playAsmrSfx("tap");
                             setSpot("");
-                            setShowLocationPicker(false);
                           }}
                           className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
                         >
@@ -891,38 +852,6 @@ function CreatePostModalInner({
                 />
               </div>
 
-              {/* Freedom Wall Categories */}
-              {kind === "freedom-wall" && (
-                <div
-                  role="group"
-                  aria-label="Freedom Wall category"
-                  className="flex flex-wrap items-center gap-1.5"
-                >
-                  {FREEDOM_CATEGORIES.map((cat) => {
-                    const active = category === cat.id;
-                    return (
-                      <button
-                        key={cat.id}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => {
-                          playAsmrSfx("tap");
-                          setCategory(cat.id);
-                        }}
-                        className={cn(
-                          "min-h-[36px] cursor-pointer rounded-full border px-3 py-1 text-xs font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]",
-                          active
-                            ? cat.badgeClass
-                            : "border-zinc-300 bg-white text-zinc-700 hover:border-zinc-500"
-                        )}
-                      >
-                        {cat.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
               {/* Photo / Video Preview + Progress Bar */}
               {hasMedia && (
                 <div className="relative overflow-hidden rounded-2xl border border-zinc-200/90 bg-zinc-950">
@@ -1022,125 +951,59 @@ function CreatePostModalInner({
                 </div>
               )}
 
-              {/* Live Snap Card Preview & Theme Editor */}
-              {!hasMedia && (kind === "snap" || includeCard) && (
-                <div className="space-y-3 rounded-2xl border border-zinc-200/90 bg-zinc-50/70 p-3">
-                  <div
-                    aria-label="Snap card live preview"
-                    className={cn(
-                      "relative overflow-hidden rounded-2xl bg-gradient-to-br p-4 text-white shadow-inner transition-colors sm:p-5",
-                      gradient
-                    )}
-                  >
-                    <div className="editorial-grid-bg pointer-events-none absolute inset-0 opacity-30" />
-                    <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/55 via-black/25 to-black/35" />
-                    <div className="relative flex min-h-[132px] flex-col justify-between gap-4 sm:min-h-[152px]">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 rounded-full bg-black/45 px-2.5 py-1 text-[11px] font-medium text-white">
-                          <Camera
-                            aria-hidden="true"
-                            className="h-3 w-3 text-white"
-                            strokeWidth={1.5}
-                          />
-                          HAU Campus Snap
-                        </span>
-                        {spot && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-black/40 px-2.5 py-1 text-[11px] font-medium text-white">
-                            <MapPin
-                              aria-hidden="true"
-                              className="h-3 w-3"
-                              strokeWidth={1.5}
-                            />
-                            {spot}
-                          </span>
-                        )}
-                      </div>
-                      <div>
-                        <p className="break-words text-base font-bold tracking-tight text-white sm:text-lg">
-                          {cardLabel.trim() ||
-                            (spot.trim()
-                              ? `${spot.trim()} • Live Snap`
-                              : "Live around HAU")}
-                        </p>
-                        <p className="mt-0.5 text-xs text-white/95">
-                          {kind === "freedom-wall" && isAnonymous
-                            ? "Anonymous Angelite"
-                            : `${currentUser.firstName} ${currentUser.lastName} (${currentUser.college})`}
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-zinc-700">
-                      Snap Card Theme
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <div
-                        role="group"
-                        aria-label="Snap Card Theme"
-                        className="flex items-center gap-2"
-                      >
-                        {SNAP_GRADIENTS.map((item) => {
-                          const selected = gradient === item.gradient;
-                          return (
-                            <button
-                              key={item.id}
-                              type="button"
-                              aria-pressed={selected}
-                              onClick={() => {
-                                playAsmrSfx("tap");
-                                setGradient(item.gradient);
-                              }}
-                              title={item.label}
-                              aria-label={`Select ${item.label} gradient`}
-                              className={cn(
-                                "h-8 w-8 cursor-pointer rounded-full bg-gradient-to-br transition",
-                                item.gradient,
-                                selected
-                                  ? "ring-2 ring-zinc-950 ring-offset-2"
-                                  : "opacity-80 hover:opacity-100"
-                              )}
-                            />
-                          );
-                        })}
-                      </div>
-                      {kind !== "snap" && (
-                        <button
-                          type="button"
-                          aria-label="Remove snap card"
-                          onClick={() => {
-                            playAsmrSfx("tap");
-                            setIncludeCard(false);
-                          }}
-                          className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-zinc-300 bg-white text-zinc-700 transition hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
-                        >
-                          <X
-                            aria-hidden="true"
-                            className="h-3.5 w-3.5"
-                            strokeWidth={1.5}
-                          />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <input
-                    type="text"
-                    aria-label="Snap card stamp label"
-                    value={cardLabel}
-                    onChange={(e) => setCardLabel(e.target.value)}
-                    placeholder={
-                      spot.trim()
-                        ? `Card stamp (e.g. ${spot.trim()} • Golden Hour)`
-                        : "Card stamp (e.g. Golden Hour at HAU)"
-                    }
-                    className="min-h-[40px] w-full rounded-xl border border-zinc-300 bg-white px-3 py-2 text-base text-zinc-900 placeholder:text-zinc-500 outline-none focus:border-zinc-900 sm:py-1.5 sm:text-xs"
+              {/* Campus Snap Camera / Gallery Capture Prompt */}
+              {!hasMedia && kind === "snap" && (
+                <div className="flex flex-col items-center rounded-2xl bg-zinc-100/80 px-5 py-6 text-center">
+                  <Camera
+                    aria-hidden="true"
+                    className="h-9 w-9 text-[#7B1113]"
+                    strokeWidth={1.5}
                   />
+                  <h3 className="mt-3 text-sm font-bold text-zinc-950">
+                    Snap a Campus Moment
+                  </h3>
+                  <p className="mt-1 max-w-xs text-xs leading-relaxed text-zinc-600">
+                    Take a photo with your camera or pick a photo or video from your gallery.
+                  </p>
+                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+                    <button
+                      type="button"
+                      disabled={isUploading}
+                      onClick={() => {
+                        playAsmrSfx("tap");
+                        cameraInputRef.current?.click();
+                      }}
+                      className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-full bg-[#7B1113] px-5 text-xs font-semibold text-white transition hover:bg-[#5E0D0F] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      <Camera
+                        aria-hidden="true"
+                        className="h-4 w-4"
+                        strokeWidth={1.6}
+                      />
+                      <span>Take Photo</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isUploading}
+                      onClick={() => {
+                        playAsmrSfx("tap");
+                        fileInputRef.current?.click();
+                      }}
+                      className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-full border border-zinc-300 bg-white px-5 text-xs font-semibold text-zinc-900 transition hover:border-zinc-500 hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      <ImagePlus
+                        aria-hidden="true"
+                        className="h-4 w-4"
+                        strokeWidth={1.6}
+                      />
+                      <span>Upload Photo / Video</span>
+                    </button>
+                  </div>
                 </div>
               )}
 
-              {/* Add to your post card (optional Photo/Video, Location, and Card toggles) */}
-              <div className="rounded-2xl border border-zinc-200/90 bg-white p-3">
+              {/* Add to your post controls (optional Photo/Video and Location toggles) */}
+              <div className="pt-1">
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                   <span className="text-xs font-semibold text-zinc-700">
                     Add to your post
@@ -1153,47 +1016,57 @@ function CreatePostModalInner({
                       className="hidden"
                       onChange={handleFileChange}
                     />
-                    <button
-                      type="button"
-                      disabled={isUploading}
-                      aria-pressed={hasMedia}
-                      onClick={() => {
-                        playAsmrSfx("tap");
-                        fileInputRef.current?.click();
-                      }}
-                      className={cn(
-                        "inline-flex min-h-[40px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1.5 text-xs font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] disabled:cursor-not-allowed disabled:opacity-60 sm:px-3",
-                        hasMedia
-                          ? "border-[#7B1113]/40 bg-[#7B1113]/10 text-[#7B1113]"
-                          : "border-zinc-300 bg-white text-zinc-700 hover:border-zinc-500"
-                      )}
-                    >
-                      <ImagePlus
-                        aria-hidden="true"
-                        className="h-3.5 w-3.5"
-                        strokeWidth={1.5}
-                      />
-                      <span>
-                        {isUploading
-                          ? uploadPhase === "optimizing"
-                            ? "Optimizing..."
-                            : `${uploadProgress}%`
-                          : hasMedia
-                            ? "Change"
-                            : "Photo / Video"}
-                      </span>
-                    </button>
+                    <input
+                      ref={cameraInputRef}
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      className="hidden"
+                      onChange={handleFileChange}
+                    />
+                    {(kind !== "snap" || hasMedia) && (
+                      <button
+                        type="button"
+                        disabled={isUploading}
+                        aria-pressed={hasMedia}
+                        onClick={() => {
+                          playAsmrSfx("tap");
+                          fileInputRef.current?.click();
+                        }}
+                        className={cn(
+                          "inline-flex min-h-[40px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1.5 text-xs font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] disabled:cursor-not-allowed disabled:opacity-60 sm:px-3",
+                          hasMedia
+                            ? "border-[#7B1113]/40 bg-[#7B1113]/10 text-[#7B1113]"
+                            : "border-zinc-300 bg-white text-zinc-700 hover:border-zinc-500"
+                        )}
+                      >
+                        <ImagePlus
+                          aria-hidden="true"
+                          className="h-3.5 w-3.5"
+                          strokeWidth={1.5}
+                        />
+                        <span>
+                          {isUploading
+                            ? uploadPhase === "optimizing"
+                              ? "Optimizing..."
+                              : `${uploadProgress}%`
+                            : hasMedia
+                              ? "Change"
+                              : "Photo / Video"}
+                        </span>
+                      </button>
+                    )}
 
                     <button
                       type="button"
-                      aria-pressed={showLocationPicker || Boolean(spot.trim())}
+                      aria-pressed={Boolean(spot.trim())}
                       onClick={() => {
                         playAsmrSfx("tap");
-                        setShowLocationPicker((prev) => !prev);
+                        setLocationModalOpen(true);
                       }}
                       className={cn(
                         "inline-flex min-h-[40px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1.5 text-xs font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] sm:px-3",
-                        showLocationPicker || spot.trim()
+                        spot.trim()
                           ? "border-[#7B1113]/40 bg-[#7B1113]/10 text-[#7B1113]"
                           : "border-zinc-300 bg-white text-zinc-700 hover:border-zinc-500"
                       )}
@@ -1203,62 +1076,10 @@ function CreatePostModalInner({
                         className="h-3.5 w-3.5"
                         strokeWidth={1.5}
                       />
-                      <span>Location</span>
+                      <span>{spot.trim() ? "Change location" : "Location"}</span>
                     </button>
-
-                    {kind !== "snap" && !hasMedia && (
-                      <button
-                        type="button"
-                        aria-pressed={includeCard}
-                        onClick={() => {
-                          playAsmrSfx("tap");
-                          setIncludeCard((prev) => !prev);
-                        }}
-                        className={cn(
-                          "inline-flex min-h-[40px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1.5 text-xs font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] sm:px-3",
-                          includeCard
-                            ? "border-[#7B1113]/40 bg-[#7B1113]/10 text-[#7B1113]"
-                            : "border-zinc-300 bg-white text-zinc-700 hover:border-zinc-500"
-                        )}
-                      >
-                        <Palette
-                          aria-hidden="true"
-                          className="h-3.5 w-3.5"
-                          strokeWidth={1.5}
-                        />
-                        <span>Card</span>
-                      </button>
-                    )}
                   </div>
                 </div>
-
-                {showLocationPicker && (
-                  <div className="mt-2.5 flex items-center gap-2 border-t border-zinc-100 pt-2.5">
-                    <LocationPicker
-                      value={spot}
-                      onChange={setSpot}
-                      variant="field"
-                      ariaLabel="Select or type campus location"
-                      className="min-w-0 flex-1"
-                    />
-                    <button
-                      type="button"
-                      aria-label="Clear and close location picker"
-                      onClick={() => {
-                        playAsmrSfx("tap");
-                        setSpot("");
-                        setShowLocationPicker(false);
-                      }}
-                      className="inline-flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-zinc-300 bg-white text-zinc-600 transition hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113]"
-                    >
-                      <X
-                        aria-hidden="true"
-                        className="h-4 w-4"
-                        strokeWidth={1.5}
-                      />
-                    </button>
-                  </div>
-                )}
               </div>
 
               {/* Submit Button */}
@@ -1287,7 +1108,21 @@ function CreatePostModalInner({
           </motion.div>
         </motion.div>
       )}
-    </AnimatePresence>
+      </AnimatePresence>
+      <LocationPickerModal
+        open={locationModalOpen}
+        value={spot}
+        onSelect={(next) => {
+          setSpot(next);
+          setLocationModalOpen(false);
+        }}
+        onClear={() => {
+          setSpot("");
+          setLocationModalOpen(false);
+        }}
+        onClose={() => setLocationModalOpen(false)}
+      />
+    </>
   );
 }
 
