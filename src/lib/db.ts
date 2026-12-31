@@ -6151,7 +6151,9 @@ export async function listNotificationsForUser(viewerEmail: string): Promise<{
 
   if (!supabase) {
     const rows = fallbackNotifications.filter(
-      (n) => n.recipientEmail === normalizedViewer
+      (n) =>
+        n.recipientEmail === normalizedViewer &&
+        n.actorEmail.trim().toLowerCase() !== normalizedViewer
     );
     const profilesByEmail = new Map<string, NotificationActor>();
     for (const [email, p] of fallbackProfiles.entries()) {
@@ -6188,7 +6190,9 @@ export async function listNotificationsForUser(viewerEmail: string): Promise<{
     throw new Error(`Failed to load notifications: ${rowsRes.error.message}`);
   }
 
-  const rows = (rowsRes.data ?? []).map(mapNotificationRow);
+  const rows = (rowsRes.data ?? [])
+    .map(mapNotificationRow)
+    .filter((r) => r.actorEmail.trim().toLowerCase() !== normalizedViewer);
   const actorEmails = Array.from(
     new Set(rows.map((r) => r.actorEmail.trim().toLowerCase()).filter(Boolean))
   );

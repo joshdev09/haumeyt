@@ -27,7 +27,6 @@ const GROUPABLE_TYPES = new Set<NotificationType>([
   "post_repost",
   "story_react",
   "reply_like",
-  "follow",
 ]);
 
 const BUCKET_PRIORITY: Record<NotificationTimeBucket, number> = {
@@ -112,7 +111,8 @@ export function formatNotificationVerb(
 function resolveNotificationHref(
   type: NotificationType,
   entityId?: string | null,
-  primaryActorHandle?: string | null
+  primaryActorHandle?: string | null,
+  replyId?: string | null
 ): string {
   if (
     (type === "post_like" ||
@@ -121,7 +121,11 @@ function resolveNotificationHref(
       type === "post_repost") &&
     entityId
   ) {
-    return `/post/${encodeURIComponent(entityId)}`;
+    const base = `/post/${encodeURIComponent(entityId)}`;
+    if ((type === "post_reply" || type === "reply_like") && replyId) {
+      return `${base}?reply=${encodeURIComponent(replyId)}`;
+    }
+    return base;
   }
   if (type === "story_react") {
     return "/";
@@ -197,7 +201,34 @@ export function groupAndRankNotifications(
     const actor =
       profilesByEmail.get(actorEmail) ?? fallbackActorForEmail(actorEmail);
 
-    if (GROUPABLE_TYPES.has(row.type)) {
+    if (row.type === "follow") {
+      const mapKey = `follow::${actorEmail}`;
+      const existing = activeGroupMap.get(mapKey);
+      if (existing) {
+        existing.notificationIds.push(row.id);
+        if (!row.isRead) {
+          existing.isRead = false;
+        }
+        continue;
+      }
+
+      const acc: BucketAccumulator = {
+        key: `${mapKey}::${row.id}`,
+        type: row.type,
+        entityId: row.entityId ?? undefined,
+        replyId: row.replyId ?? undefined,
+        snippet: row.snippet ?? undefined,
+        mediaThumbUrl: row.mediaThumbUrl ?? undefined,
+        isRead: row.isRead,
+        newestMs: rowMs,
+        newestIso: row.createdAt,
+        notificationIds: [row.id],
+        actorEmailSet: new Set([actorEmail]),
+        actors: [actor],
+      };
+      activeGroupMap.set(mapKey, acc);
+      buckets.push(acc);
+    } else if (GROUPABLE_TYPES.has(row.type)) {
       const entityKey = row.entityId ?? "";
       const stateKey = row.isRead ? getDayKey(rowMs) : "unread";
       const mapKey = `${row.type}::${entityKey}::${stateKey}`;
@@ -282,7 +313,8 @@ export function groupAndRankNotifications(
       href: resolveNotificationHref(
         acc.type,
         acc.entityId,
-        acc.actors[0]?.handle
+        acc.actors[0]?.handle,
+        acc.replyId
       ),
       isFollowingActor:
         primaryActorEmail && acc.type === "follow"

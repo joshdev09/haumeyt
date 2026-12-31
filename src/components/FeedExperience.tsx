@@ -85,6 +85,35 @@ import type {
 const STORY_DURATION_MS = 5500;
 const STORY_LONG_PRESS_MS = 180;
 const STORY_HOLD_MOVE_TOLERANCE_PX = 12;
+const SEEN_STORIES_STORAGE_KEY = "haumeyt_seen_stories_v1";
+const MAX_SEEN_STORIES = 200;
+
+function readSeenStoryIds(): Set<string> {
+  if (typeof window === "undefined") return new Set<string>();
+  try {
+    const raw = window.localStorage.getItem(SEEN_STORIES_STORAGE_KEY);
+    if (!raw) return new Set<string>();
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return new Set<string>();
+    return new Set(
+      parsed.filter((item): item is string => typeof item === "string" && item.length > 0)
+    );
+  } catch {
+    return new Set<string>();
+  }
+}
+
+function writeSeenStoryIds(ids: Set<string>): void {
+  if (typeof window === "undefined") return;
+  try {
+    const list = Array.from(ids);
+    const trimmed =
+      list.length > MAX_SEEN_STORIES ? list.slice(list.length - MAX_SEEN_STORIES) : list;
+    window.localStorage.setItem(SEEN_STORIES_STORAGE_KEY, JSON.stringify(trimmed));
+  } catch {
+    // Ignore storage quota errors safely.
+  }
+}
 
 const STORY_SLIDE_VARIANTS: Variants = {
   enter: (dir: 1 | -1) => ({
@@ -365,8 +394,14 @@ export function FeedExperience() {
 
   // Stories state (grouped per author like Instagram & Facebook)
   const [stories, setStories] = useState<StoryItem[]>(SEED_STORIES);
+  const [seenStoryIds, setSeenStoryIds] = useState<Set<string>>(() => new Set());
+  const seenStoryIdsRef = useRef<Set<string>>(new Set());
   const [activeViewer, setActiveViewer] =
     useState<ActiveStoryViewerState | null>(null);
+  const [frozenStoryOrder, setFrozenStoryOrder] = useState<string[] | null>(
+    null
+  );
+  const isViewerOpen = activeViewer !== null;
   const [storyPaused, setStoryPaused] = useState(false);
   const [storyHoldPaused, setStoryHoldPaused] = useState(false);
   const [storySlideDirection, setStorySlideDirection] = useState<1 | -1>(1);
@@ -418,11 +453,13 @@ export function FeedExperience() {
         handleKey === currentUserHandleKey ||
         (Boolean(currentUser.id) && story.authorId === currentUser.id);
       const authorKey = isMe ? currentUserHandleKey : handleKey;
+      const isSeen = Boolean(story.seen) || seenStoryIds.has(story.id);
+      const storyWithSeen = isSeen === story.seen ? story : { ...story, seen: isSeen };
       const existing = groupedMap.get(authorKey);
 
       if (existing) {
-        existing.items.push(story);
-        if (!story.seen) {
+        existing.items.push(storyWithSeen);
+        if (!isSeen) {
           existing.hasUnseen = true;
         }
       } else {
@@ -432,8 +469,8 @@ export function FeedExperience() {
           handle: story.handle,
           avatarUrl: isMe ? currentUser.avatarUrl : story.avatarUrl,
           isCurrentUser: isMe,
-          items: [story],
-          hasUnseen: !story.seen,
+          items: [storyWithSeen],
+          hasUnseen: !isSeen,
         });
       }
     });
@@ -445,13 +482,39 @@ export function FeedExperience() {
     }));
 
     const mine = groups.find((group) => group.isCurrentUser) ?? null;
-    const others = groups.filter((group) => !group.isCurrentUser);
+    const rawOthers = groups.filter((group) => !group.isCurrentUser);
+    let others: StoryGroup[];
+    if (isViewerOpen && frozenStoryOrder) {
+      const orderIndex = new Map<string, number>();
+      frozenStoryOrder.forEach((key, idx) => orderIndex.set(key, idx));
+      others = [...rawOthers].sort((a, b) => {
+        const aIdx = orderIndex.get(a.authorKey);
+        const bIdx = orderIndex.get(b.authorKey);
+        if (aIdx !== undefined && bIdx !== undefined) return aIdx - bIdx;
+        if (aIdx !== undefined) return -1;
+        if (bIdx !== undefined) return 1;
+        return 0;
+      });
+    } else {
+      others = [
+        ...rawOthers.filter((group) => group.hasUnseen),
+        ...rawOthers.filter((group) => !group.hasUnseen),
+      ];
+    }
     return {
       myStoryGroup: mine,
       otherStoryGroups: others,
       viewerGroups: mine ? [mine, ...others] : others,
     };
-  }, [currentUser.avatarUrl, currentUser.id, currentUserHandleKey, stories]);
+  }, [
+    currentUser.avatarUrl,
+    currentUser.id,
+    currentUserHandleKey,
+    frozenStoryOrder,
+    isViewerOpen,
+    seenStoryIds,
+    stories,
+  ]);
 
   useEffect(() => {
     const raf = window.requestAnimationFrame(updateStoriesScrollState);
@@ -592,6 +655,11 @@ export function FeedExperience() {
       if (cancelled) return;
 
       let hadCachedPosts = false;
+      const persistedSeen = readSeenStoryIds();
+      seenStoryIdsRef.current = persistedSeen;
+      if (persistedSeen.size > 0) {
+        setSeenStoryIds(persistedSeen);
+      }
       try {
         const cachedPostsRaw = window.sessionStorage.getItem(FEED_CACHE_KEY);
         if (cachedPostsRaw) {
@@ -612,9 +680,14 @@ export function FeedExperience() {
         if (cachedStoriesRaw) {
           const cachedStories = JSON.parse(cachedStoriesRaw) as StoryItem[];
           if (Array.isArray(cachedStories) && cachedStories.length > 0) {
-            setStories(cachedStories);
+            const mergedCachedStories = cachedStories.map((story) =>
+              seenStoryIdsRef.current.has(story.id)
+                ? { ...story, seen: true }
+                : story
+            );
+            setStories(mergedCachedStories);
             const cachedReactions: Record<string, number> = {};
-            cachedStories.forEach((story) => {
+            mergedCachedStories.forEach((story) => {
               if (typeof story.reactionCount === "number") {
                 cachedReactions[story.id] = story.reactionCount;
               }
@@ -679,9 +752,14 @@ export function FeedExperience() {
             stories?: StoryItem[];
           };
           if (!cancelled && storyData.ok && Array.isArray(storyData.stories)) {
-            setStories(storyData.stories);
+            const mergedStories = storyData.stories.map((story) =>
+              seenStoryIdsRef.current.has(story.id)
+                ? { ...story, seen: true }
+                : story
+            );
+            setStories(mergedStories);
             const reactionMap: Record<string, number> = {};
-            storyData.stories.forEach((story) => {
+            mergedStories.forEach((story) => {
               if (typeof story.reactionCount === "number") {
                 reactionMap[story.id] = story.reactionCount;
               }
@@ -690,7 +768,7 @@ export function FeedExperience() {
             try {
               window.sessionStorage.setItem(
                 STORIES_CACHE_KEY,
-                JSON.stringify(storyData.stories.slice(0, 30))
+                JSON.stringify(mergedStories.slice(0, 30))
               );
             } catch {
               // Ignore quota errors.
@@ -918,10 +996,43 @@ export function FeedExperience() {
   }, [storyPaused]);
 
   const markStorySeenById = useCallback((storyId: string) => {
-    setStories((prev) =>
-      prev.map((item) => (item.id === storyId ? { ...item, seen: true } : item))
-    );
+    if (!storyId) return;
+    if (!seenStoryIdsRef.current.has(storyId)) {
+      const nextSeen = new Set(seenStoryIdsRef.current);
+      nextSeen.add(storyId);
+      seenStoryIdsRef.current = nextSeen;
+      writeSeenStoryIds(nextSeen);
+      setSeenStoryIds(nextSeen);
+    }
+    setStories((prev) => {
+      const next = prev.map((item) =>
+        item.id === storyId ? { ...item, seen: true } : item
+      );
+      try {
+        window.sessionStorage.setItem(
+          "haumeyt_stories_cache_v1",
+          JSON.stringify(next.slice(0, 30))
+        );
+      } catch {
+        // Ignore quota errors.
+      }
+      return next;
+    });
   }, []);
+
+  // Automatically persist every viewed story slide as seen (including auto-advance)
+  useEffect(() => {
+    if (!activeStoryId) return;
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (!cancelled) {
+        markStorySeenById(activeStoryId);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeStoryId, markStorySeenById]);
 
   const openStoryGroup = useCallback(
     (groupKey: string, explicitItemIndex?: number) => {
@@ -943,6 +1054,7 @@ export function FeedExperience() {
       clearStoryHoldState();
       setStorySlideDirection(1);
       setStoryPaused(false);
+      setFrozenStoryOrder(viewerGroups.map((group) => group.authorKey));
       setActiveViewer({ groupKey: targetGroup.authorKey, itemIndex: startIndex });
       if (startStory) {
         markStorySeenById(startStory.id);
@@ -955,6 +1067,7 @@ export function FeedExperience() {
     playAsmrSfx("click");
     clearStoryHoldState();
     setStoryPaused(false);
+    setFrozenStoryOrder(null);
     setActiveViewer(null);
   }, [clearStoryHoldState]);
 
@@ -1897,7 +2010,7 @@ export function FeedExperience() {
                         myStoryGroup
                           ? myStoryGroup.hasUnseen
                             ? "bg-gradient-to-tr from-[#FCAF45] via-[#E1306C] to-[#C13584] p-[3px]"
-                            : "bg-zinc-300/80 p-[2px]"
+                            : "bg-zinc-300/90 p-[2px]"
                           : "p-[3px]"
                       )}
                     >
@@ -1969,7 +2082,7 @@ export function FeedExperience() {
                       "flex h-[66px] w-[66px] items-center justify-center rounded-full transition group-hover:scale-[1.03] group-active:scale-95 min-[390px]:h-[74px] min-[390px]:w-[74px] sm:h-[90px] sm:w-[90px]",
                       group.hasUnseen
                         ? "bg-gradient-to-tr from-[#FCAF45] via-[#E1306C] to-[#C13584] p-[3px]"
-                        : "bg-zinc-300/80 p-[2px]"
+                        : "bg-zinc-300/90 p-[2px]"
                     )}
                   >
                     <div className="h-full w-full rounded-full bg-[#FAFAFB] p-[3px]">
@@ -1988,7 +2101,7 @@ export function FeedExperience() {
                       "w-full max-w-[72px] truncate text-center text-xs min-[390px]:max-w-[82px] sm:max-w-[96px]",
                       group.hasUnseen
                         ? "font-semibold text-zinc-900"
-                        : "font-normal text-zinc-600"
+                        : "font-normal text-zinc-500"
                     )}
                   >
                     {group.handle.replace(/^@/, "")}

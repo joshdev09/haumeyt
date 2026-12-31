@@ -42,6 +42,15 @@ function buildTrackWaveform(seed: string): number[] {
   return bars;
 }
 
+function isExpiredPreviewUrl(url?: string): boolean {
+  if (!url) return true;
+  const match = url.match(/(?:^|[?&#~])exp=(\d+)/i);
+  if (!match) return false;
+  const expSec = Number.parseInt(match[1], 10);
+  if (!Number.isFinite(expSec)) return false;
+  return expSec <= Math.floor(Date.now() / 1000) + 60;
+}
+
 export interface SongClipTrimmerProps {
   track: UserMusicCardTrack;
   reducedMotion?: boolean;
@@ -69,10 +78,12 @@ export default function SongClipTrimmer({
       ? Math.min(Math.max(0, 30 - initialDuration), track.clipStartSec)
       : 0;
 
+  const hasUsableInitialPreview =
+    Boolean(track.previewUrl) && !isExpiredPreviewUrl(track.previewUrl);
   const [previewUrl, setPreviewUrl] = useState<string | null>(
-    track.previewUrl ?? null
+    hasUsableInitialPreview ? (track.previewUrl ?? null) : null
   );
-  const [resolving, setResolving] = useState(!track.previewUrl);
+  const [resolving, setResolving] = useState(!hasUsableInitialPreview);
   const [totalDuration, setTotalDuration] = useState(30);
   const [clipDuration, setClipDuration] = useState(initialDuration);
   const [clipStart, setClipStart] = useState(initialStart);
@@ -99,9 +110,9 @@ export default function SongClipTrimmer({
     [track.title, track.artist]
   );
 
-  // Resolve a 30s preview URL if this track does not have one saved yet
+  // Resolve a fresh 30s preview URL if missing or expired (e.g. signed Deezer URL)
   useEffect(() => {
-    if (track.previewUrl) return;
+    if (hasUsableInitialPreview) return;
     let cancelled = false;
     async function fetchPreview() {
       try {
@@ -113,7 +124,9 @@ export default function SongClipTrimmer({
           ok?: boolean;
           results?: Array<{ previewUrl?: string }>;
         };
-        const found = data.results?.find((item) => Boolean(item.previewUrl));
+        const found = data.results?.find(
+          (item) => Boolean(item.previewUrl) && !isExpiredPreviewUrl(item.previewUrl)
+        );
         if (!cancelled) {
           if (found?.previewUrl) {
             setPreviewUrl(found.previewUrl);
@@ -132,7 +145,7 @@ export default function SongClipTrimmer({
     return () => {
       cancelled = true;
     };
-  }, [track.artist, track.previewUrl, track.title]);
+  }, [hasUsableInitialPreview, track.artist, track.title]);
 
   // Create isolated preview Audio element and clean up on unmount
   useEffect(() => {

@@ -13,6 +13,7 @@ import {
   Loader2,
   MessageCircle,
   Repeat2,
+  UserCheck,
   UserPlus,
   X,
 } from "lucide-react";
@@ -58,6 +59,7 @@ const SERVER_SNAPSHOT: NotificationsStoreSnapshot = {
 };
 
 let storeState: NotificationsStoreSnapshot = SERVER_SNAPSHOT;
+let storeEpoch = 0;
 const storeListeners = new Set<() => void>();
 let activeSubscribers = 0;
 let pollTimerId: number | null = null;
@@ -109,15 +111,31 @@ function hydrateCacheOnce() {
 
 async function fetchNotifications(): Promise<void> {
   if (inFlightFetch) return inFlightFetch;
+  const startEpoch = storeEpoch;
   inFlightFetch = (async () => {
     try {
       const res = await fetch("/api/notifications", { cache: "no-store" });
       if (res.status === 401) {
-        storeState = { ...storeState, loaded: true, error: null };
+        if (storeEpoch !== startEpoch) return;
+        storeState = {
+          items: [],
+          unreadCount: 0,
+          totalCount: 0,
+          loaded: true,
+          error: null,
+        };
+        if (typeof window !== "undefined") {
+          try {
+            window.sessionStorage.removeItem(NOTIFICATIONS_CACHE_KEY);
+          } catch {
+            // Ignore storage removal errors safely.
+          }
+        }
         emitStoreChange();
         return;
       }
       const data = (await res.json()) as NotificationsApiResponse;
+      if (storeEpoch !== startEpoch) return;
       if (!res.ok || !data.ok) {
         storeState = {
           ...storeState,
@@ -137,6 +155,7 @@ async function fetchNotifications(): Promise<void> {
       saveCache(storeState);
       emitStoreChange();
     } catch {
+      if (storeEpoch !== startEpoch) return;
       storeState = {
         ...storeState,
         loaded: true,
@@ -204,6 +223,7 @@ function getServerNotificationsSnapshot(): NotificationsStoreSnapshot {
 }
 
 function applyOptimisticMarkRead(ids: string[] | "all") {
+  storeEpoch += 1;
   if (ids === "all") {
     storeState = {
       ...storeState,
@@ -238,6 +258,7 @@ function applyOptimisticMarkRead(ids: string[] | "all") {
 }
 
 function applyOptimisticFollowState(actorEmail: string, nextFollowing: boolean) {
+  storeEpoch += 1;
   const normalized = actorEmail.trim().toLowerCase();
   storeState = {
     ...storeState,
@@ -338,6 +359,7 @@ export function NotificationBellButton({
   const [pendingFollowEmail, setPendingFollowEmail] = useState<string | null>(
     null
   );
+  const [followError, setFollowError] = useState<string | null>(null);
   const [liveAnnouncement, setLiveAnnouncement] = useState("");
   const [pushStatus, setPushStatus] = useState<
     "checking" | "enabled" | "disabled" | "denied" | "ios-install" | "unsupported"
@@ -360,6 +382,12 @@ export function NotificationBellButton({
     const timer = window.setTimeout(() => setPushError(null), 4500);
     return () => window.clearTimeout(timer);
   }, [pushError]);
+
+  useEffect(() => {
+    if (!followError) return;
+    const timer = window.setTimeout(() => setFollowError(null), 4500);
+    return () => window.clearTimeout(timer);
+  }, [followError]);
 
   useEffect(() => {
     if (!open) return;
@@ -558,8 +586,17 @@ export function NotificationBellButton({
     playAsmrSfx("select");
     const prevFollowing = Boolean(item.isFollowingActor);
     const nextFollowing = !prevFollowing;
+    setFollowError(null);
     setPendingFollowEmail(actorEmail);
     applyOptimisticFollowState(actorEmail, nextFollowing);
+    if (!item.isRead && item.notificationIds.length > 0) {
+      applyOptimisticMarkRead(item.notificationIds);
+      void fetch("/api/notifications", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ notificationIds: item.notificationIds }),
+      }).catch(() => {});
+    }
     setLiveAnnouncement(
       nextFollowing ? `Now following ${actorName}.` : `Unfollowed ${actorName}.`
     );
@@ -570,12 +607,28 @@ export function NotificationBellButton({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ targetEmail: actorEmail }),
       });
-      if (!res.ok) {
+      const data = (await res.json()) as {
+        ok?: boolean;
+        following?: boolean;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
         applyOptimisticFollowState(actorEmail, prevFollowing);
-        setLiveAnnouncement("Could not update follow status.");
+        const msg = data.error ?? "Could not update follow status.";
+        setFollowError(msg);
+        setLiveAnnouncement(msg);
+        return;
       }
+      const confirmedFollowing = Boolean(data.following);
+      applyOptimisticFollowState(actorEmail, confirmedFollowing);
+      setLiveAnnouncement(
+        confirmedFollowing
+          ? `Now following ${actorName}.`
+          : `Unfollowed ${actorName}.`
+      );
     } catch {
       applyOptimisticFollowState(actorEmail, prevFollowing);
+      setFollowError("Network error while updating follow status.");
       setLiveAnnouncement("Could not update follow status.");
     } finally {
       setPendingFollowEmail(null);
@@ -861,12 +914,38 @@ export function NotificationBellButton({
                     )}
 
                     {/* Notification List */}
+                    <AnimatePresence initial={false}>
+                      {followError && (
+                        <motion.p
+                          key={followError}
+                          role="alert"
+                          initial={
+                            prefersReducedMotion
+                              ? { opacity: 0 }
+                              : { opacity: 0, y: -4 }
+                          }
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={
+                            prefersReducedMotion
+                              ? { opacity: 0 }
+                              : { opacity: 0, y: -4 }
+                          }
+                          transition={{
+                            duration: prefersReducedMotion ? 0.15 : 0.22,
+                          }}
+                          className="mx-4 mt-2.5 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-900"
+                        >
+                          {followError}
+                        </motion.p>
+                      )}
+                    </AnimatePresence>
+
                     <div
                       id="notifications-tabpanel"
                       role="tabpanel"
                       aria-labelledby={`notifications-tab-${filter}`}
                       tabIndex={0}
-                      className="subtle-scrollbar flex-1 overflow-y-auto pb-[max(1.5rem,env(safe-area-inset-bottom))] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#7B1113]"
+                      className="no-scrollbar flex-1 overflow-y-auto overscroll-contain pb-[max(1.5rem,env(safe-area-inset-bottom))] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#7B1113]"
                     >
                       <SkeletonReveal
                         loading={!snapshot.loaded}
@@ -1024,6 +1103,7 @@ export function NotificationBellButton({
                                       <button
                                         type="button"
                                         disabled={pendingFollowEmail === primary.email}
+                                        aria-busy={pendingFollowEmail === primary.email}
                                         aria-pressed={Boolean(item.isFollowingActor)}
                                         aria-label={
                                           item.isFollowingActor
@@ -1032,15 +1112,36 @@ export function NotificationBellButton({
                                         }
                                         onClick={() => void handleFollowToggle(item)}
                                         className={cn(
-                                          "inline-flex min-h-[44px] shrink-0 cursor-pointer items-center justify-center rounded-full px-3.5 text-xs font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] disabled:opacity-60",
+                                          "inline-flex min-h-[44px] shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full px-3.5 text-xs font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7B1113] disabled:opacity-60",
                                           item.isFollowingActor
-                                            ? "border border-zinc-500 bg-white text-zinc-900 hover:bg-zinc-100"
+                                            ? "border border-emerald-700/35 bg-emerald-50 text-emerald-900 hover:bg-emerald-100"
                                             : "bg-[#7B1113] text-white hover:bg-[#5E0D0F]"
                                         )}
                                       >
-                                        {item.isFollowingActor
-                                          ? "Following"
-                                          : "Follow back"}
+                                        {pendingFollowEmail === primary.email ? (
+                                          <Loader2
+                                            aria-hidden="true"
+                                            className="h-3.5 w-3.5 animate-spin"
+                                            strokeWidth={1.75}
+                                          />
+                                        ) : item.isFollowingActor ? (
+                                          <UserCheck
+                                            aria-hidden="true"
+                                            className="h-3.5 w-3.5"
+                                            strokeWidth={1.75}
+                                          />
+                                        ) : (
+                                          <UserPlus
+                                            aria-hidden="true"
+                                            className="h-3.5 w-3.5"
+                                            strokeWidth={1.75}
+                                          />
+                                        )}
+                                        <span>
+                                          {item.isFollowingActor
+                                            ? "Following"
+                                            : "Follow back"}
+                                        </span>
                                       </button>
                                     ) : item.mediaThumbUrl ? (
                                       <Image

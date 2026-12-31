@@ -238,6 +238,11 @@ export async function searchDeezerTracks(
   return results;
 }
 
+function isExpiringPreviewUrl(url?: string): boolean {
+  if (!url) return false;
+  return /dzcdn\.net|[?&]hdnea=exp=|([?&])exp=\d+/i.test(url);
+}
+
 export async function searchTracksCatalog(
   query: string,
   limit = 12
@@ -261,10 +266,15 @@ export async function searchTracksCatalog(
     const existingIdx = indexByKey.get(key);
     if (existingIdx !== undefined) {
       const existing = merged[existingIdx];
+      const preferItemPreview =
+        Boolean(item.previewUrl) &&
+        (!existing.previewUrl ||
+          (isExpiringPreviewUrl(existing.previewUrl) &&
+            !isExpiringPreviewUrl(item.previewUrl)));
       merged[existingIdx] = {
         ...existing,
         artworkUrl: existing.artworkUrl ?? item.artworkUrl,
-        previewUrl: existing.previewUrl ?? item.previewUrl,
+        previewUrl: preferItemPreview ? item.previewUrl : existing.previewUrl,
         genre: existing.genre ?? item.genre,
       };
       return;

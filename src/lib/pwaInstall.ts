@@ -1,4 +1,7 @@
 const INSTALLED_STORAGE_KEY = "haumeyt_pwa_installed_v1";
+const CLIENT_APP_VERSION = process.env.NEXT_PUBLIC_APP_VERSION ?? "";
+const RELOADED_VERSION_KEY = "haumeyt_pwa_reloaded_version_v1";
+const UPDATE_CHECK_COOLDOWN_MS = 15_000;
 
 export interface BeforeInstallPromptEvent extends Event {
   readonly platforms: string[];
@@ -25,7 +28,95 @@ let initialized = false;
 let deferredPrompt: BeforeInstallPromptEvent | null = null;
 let installedViaRelatedApps = false;
 let cachedSnapshot: PwaInstallSnapshot = SERVER_SNAPSHOT;
+let swRegistration: ServiceWorkerRegistration | null = null;
+let lastUpdateCheckAt = 0;
+let inFlightUpdateCheck: Promise<void> | null = null;
+let pendingUpdateVersion: string | null = null;
+let reloadScheduled = false;
 const listeners = new Set<() => void>();
+
+function isUserActivelyEditing(): boolean {
+  if (typeof document === "undefined") return false;
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement)) return false;
+  if (active.isContentEditable) return true;
+  const tag = active.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA";
+}
+
+function triggerSafeReload(targetVersion: string): void {
+  if (typeof window === "undefined" || reloadScheduled) return;
+  try {
+    if (window.sessionStorage.getItem(RELOADED_VERSION_KEY) === targetVersion) {
+      return;
+    }
+  } catch {
+    // Ignore storage access errors safely.
+  }
+
+  if (isUserActivelyEditing()) {
+    pendingUpdateVersion = targetVersion;
+    return;
+  }
+
+  reloadScheduled = true;
+  try {
+    window.sessionStorage.setItem(RELOADED_VERSION_KEY, targetVersion);
+  } catch {
+    // Ignore storage access errors safely.
+  }
+  window.location.reload();
+}
+
+function checkForAppUpdate(force = false): Promise<void> {
+  if (typeof window === "undefined") return Promise.resolve();
+  if (inFlightUpdateCheck) return inFlightUpdateCheck;
+
+  const now = Date.now();
+  if (!force && now - lastUpdateCheckAt < UPDATE_CHECK_COOLDOWN_MS) {
+    return Promise.resolve();
+  }
+  lastUpdateCheckAt = now;
+
+  inFlightUpdateCheck = (async () => {
+    try {
+      if (swRegistration) {
+        void swRegistration.update().catch(() => {
+          // Best-effort service worker update check.
+        });
+      }
+
+      if (!CLIENT_APP_VERSION) return;
+
+      const response = await window.fetch("/api/version", {
+        cache: "no-store",
+        headers: {
+          "Cache-Control": "no-cache",
+        },
+      });
+      if (!response.ok) return;
+
+      const data = (await response.json()) as {
+        ok?: boolean;
+        version?: string;
+      };
+      if (
+        data.ok &&
+        typeof data.version === "string" &&
+        data.version.length > 0 &&
+        data.version !== CLIENT_APP_VERSION
+      ) {
+        triggerSafeReload(data.version);
+      }
+    } catch {
+      // Ignore transient network or offline errors during update checks.
+    } finally {
+      inFlightUpdateCheck = null;
+    }
+  })();
+
+  return inFlightUpdateCheck;
+}
 
 function readIsStandalone(): boolean {
   if (typeof window === "undefined") return false;
@@ -106,10 +197,53 @@ export function initPwaInstallCapture(): void {
   initialized = true;
 
   if ("serviceWorker" in window.navigator) {
-    void window.navigator.serviceWorker.register("/sw.js").catch(() => {
-      // Service worker registration is best-effort for installability.
+    const hadInitialController = Boolean(
+      window.navigator.serviceWorker.controller
+    );
+
+    window.navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (!hadInitialController) return;
+      triggerSafeReload(`sw-${Date.now()}`);
     });
+
+    void window.navigator.serviceWorker
+      .register("/sw.js", { updateViaCache: "none" })
+      .then((registration) => {
+        swRegistration = registration;
+      })
+      .catch(() => {
+        // Service worker registration is best-effort for installability.
+      });
   }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      void checkForAppUpdate();
+    }
+  });
+
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) {
+      void checkForAppUpdate(true);
+    }
+  });
+
+  window.addEventListener("focus", () => {
+    void checkForAppUpdate();
+  });
+
+  window.addEventListener("focusout", () => {
+    if (!pendingUpdateVersion) return;
+    window.setTimeout(() => {
+      if (pendingUpdateVersion && !isUserActivelyEditing()) {
+        const versionToApply = pendingUpdateVersion;
+        pendingUpdateVersion = null;
+        triggerSafeReload(versionToApply);
+      }
+    }, 150);
+  });
+
+  void checkForAppUpdate();
 
   window.addEventListener("beforeinstallprompt", (event) => {
     event.preventDefault();

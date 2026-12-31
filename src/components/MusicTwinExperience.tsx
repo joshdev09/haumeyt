@@ -413,6 +413,20 @@ function MatchRing({
   );
 }
 
+function isExpiredPreviewUrl(url?: string): boolean {
+  if (!url) return true;
+  const match = url.match(/(?:^|[?&#~])exp=(\d+)/i);
+  if (!match) return false;
+  const expSec = Number.parseInt(match[1], 10);
+  if (!Number.isFinite(expSec)) return false;
+  return expSec <= Math.floor(Date.now() / 1000) + 60;
+}
+
+function isExpiringPreviewHost(url?: string): boolean {
+  if (!url) return false;
+  return /dzcdn\.net|(?:^|[?&#~])(?:hdnea=)?exp=/i.test(url);
+}
+
 interface PlayPreviewRequest {
   key: string;
   title: string;
@@ -2847,6 +2861,7 @@ export function MusicTwinExperience() {
 
   // Real 30-second audio preview playback state
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const resolvedPreviewCacheRef = useRef<Map<string, string>>(new Map());
   const playbackRequestIdRef = useRef(0);
   const activeAudioKeyRef = useRef<string | null>(null);
   const activeClipWindowRef = useRef<{ startSec: number; endSec: number } | null>(
@@ -2856,10 +2871,17 @@ export function MusicTwinExperience() {
   const [loadingPreviewKey, setLoadingPreviewKey] = useState<string | null>(
     null
   );
+  const [previewNotice, setPreviewNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!previewNotice) return;
+    const timer = window.setTimeout(() => setPreviewNotice(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [previewNotice]);
 
   useEffect(() => {
     const audio = new Audio();
-    audio.preload = "none";
+    audio.preload = "metadata";
     audioRef.current = audio;
 
     const handleEnded = () => {
@@ -2975,6 +2997,37 @@ export function MusicTwinExperience() {
   const matchesUnlocked =
     twinsUnlocked || isMusicCardSetupComplete(activeProfile);
 
+  const fetchFreshPreviewUrl = useCallback(
+    async (title: string, artist: string): Promise<string | undefined> => {
+      const cacheKey = `${title.trim().toLowerCase()}::${artist.trim().toLowerCase()}`;
+      try {
+        const res = await fetch(
+          `/api/music/search?q=${encodeURIComponent(`${title} ${artist}`)}`,
+          { cache: "no-store" }
+        );
+        if (!res.ok) return undefined;
+        const data = (await res.json()) as {
+          ok?: boolean;
+          results?: MusicSearchResult[];
+        };
+        const candidates = (data.results ?? []).filter(
+          (item) => Boolean(item.previewUrl) && !isExpiredPreviewUrl(item.previewUrl)
+        );
+        const preferred =
+          candidates.find((item) => !isExpiringPreviewHost(item.previewUrl)) ??
+          candidates[0];
+        if (preferred?.previewUrl) {
+          resolvedPreviewCacheRef.current.set(cacheKey, preferred.previewUrl);
+          return preferred.previewUrl;
+        }
+        return undefined;
+      } catch {
+        return undefined;
+      }
+    },
+    []
+  );
+
   const handleTogglePreview = useCallback(
     async (req: PlayPreviewRequest) => {
       const audio = audioRef.current;
@@ -2986,6 +3039,7 @@ export function MusicTwinExperience() {
         audio.pause();
         setPlayingKey(null);
         setLoadingPreviewKey(null);
+        setPreviewNotice(null);
         setLiveAnnouncement(`Paused ${req.title}.`);
         return;
       }
@@ -2995,26 +3049,24 @@ export function MusicTwinExperience() {
       activeAudioKeyRef.current = req.key;
       audio.pause();
       setPlayingKey(null);
+      setPreviewNotice(null);
 
-      let previewUrl = req.previewUrl;
-      if (!previewUrl) {
+      const cacheKey = `${req.title.trim().toLowerCase()}::${req.artist.trim().toLowerCase()}`;
+      const cachedUrl = resolvedPreviewCacheRef.current.get(cacheKey);
+      let candidateUrl =
+        cachedUrl && !isExpiredPreviewUrl(cachedUrl)
+          ? cachedUrl
+          : req.previewUrl && !isExpiredPreviewUrl(req.previewUrl)
+            ? req.previewUrl
+            : undefined;
+      let usedFreshLookup = false;
+
+      if (!candidateUrl) {
         setLoadingPreviewKey(req.key);
-        try {
-          const res = await fetch(
-            `/api/music/search?q=${encodeURIComponent(`${req.title} ${req.artist}`)}`,
-            { cache: "no-store" }
-          );
-          const data = (await res.json()) as {
-            ok?: boolean;
-            results?: MusicSearchResult[];
-          };
-          previewUrl = data.results?.find((item) => Boolean(item.previewUrl))?.previewUrl;
-        } catch {
-          previewUrl = undefined;
-        } finally {
-          if (playbackRequestIdRef.current === requestId) {
-            setLoadingPreviewKey(null);
-          }
+        candidateUrl = await fetchFreshPreviewUrl(req.title, req.artist);
+        usedFreshLookup = true;
+        if (playbackRequestIdRef.current === requestId) {
+          setLoadingPreviewKey(null);
         }
       }
 
@@ -3022,32 +3074,42 @@ export function MusicTwinExperience() {
         return;
       }
 
-      if (!previewUrl) {
+      if (!candidateUrl) {
         activeAudioKeyRef.current = null;
-        setLiveAnnouncement(`No 30-second audio preview found for ${req.title}.`);
+        const msg = `No 30-second audio preview found for ${req.title}.`;
+        setPreviewNotice(msg);
+        setLiveAnnouncement(msg);
         return;
       }
 
-      try {
-        const startSec =
-          typeof req.clipStartSec === "number" && req.clipStartSec > 0
-            ? req.clipStartSec
-            : 0;
-        const endSec =
-          typeof req.clipDurationSec === "number" && req.clipDurationSec >= 5
-            ? Math.min(30, startSec + req.clipDurationSec)
-            : null;
+      const startSec =
+        typeof req.clipStartSec === "number" && req.clipStartSec > 0
+          ? req.clipStartSec
+          : 0;
+      const endSec =
+        typeof req.clipDurationSec === "number" && req.clipDurationSec >= 5
+          ? Math.min(30, startSec + req.clipDurationSec)
+          : null;
+
+      const attemptPlayUrl = async (url: string): Promise<boolean> => {
         activeClipWindowRef.current =
           endSec !== null ? { startSec, endSec } : null;
+        audio.src = url;
+        audio.load();
 
-        audio.src = previewUrl;
         if (startSec > 0) {
           await new Promise<void>((resolve) => {
             if (audio.readyState >= 1) {
               resolve();
               return;
             }
+            const timer = window.setTimeout(() => {
+              audio.removeEventListener("loadedmetadata", onReady);
+              audio.removeEventListener("error", onReady);
+              resolve();
+            }, 5000);
             const onReady = () => {
+              window.clearTimeout(timer);
               audio.removeEventListener("loadedmetadata", onReady);
               audio.removeEventListener("error", onReady);
               resolve();
@@ -3056,31 +3118,70 @@ export function MusicTwinExperience() {
             audio.addEventListener("error", onReady, { once: true });
           });
           if (playbackRequestIdRef.current !== requestId) {
-            return;
+            return false;
           }
           const maxSeek = Number.isFinite(audio.duration)
             ? Math.max(0, audio.duration - 1)
             : 29;
-          audio.currentTime = Math.min(startSec, maxSeek);
+          try {
+            audio.currentTime = Math.min(startSec, maxSeek);
+          } catch {
+            // Continue playback from start if seek is not yet available.
+          }
         }
 
         await audio.play();
-        if (playbackRequestIdRef.current !== requestId) {
-          audio.pause();
+        return playbackRequestIdRef.current === requestId;
+      };
+
+      try {
+        const started = await attemptPlayUrl(candidateUrl);
+        if (!started) {
+          if (playbackRequestIdRef.current !== requestId) {
+            audio.pause();
+          }
           return;
         }
         setPlayingKey(req.key);
         setLiveAnnouncement(`Playing preview of ${req.title} by ${req.artist}.`);
       } catch {
+        if (playbackRequestIdRef.current !== requestId) return;
+
+        // Retry once with a fresh preview URL in case a stored CDN link expired.
+        if (!usedFreshLookup) {
+          setLoadingPreviewKey(req.key);
+          const freshUrl = await fetchFreshPreviewUrl(req.title, req.artist);
+          if (playbackRequestIdRef.current === requestId) {
+            setLoadingPreviewKey(null);
+          }
+          if (playbackRequestIdRef.current !== requestId) return;
+          if (freshUrl && freshUrl !== candidateUrl) {
+            try {
+              const retried = await attemptPlayUrl(freshUrl);
+              if (retried) {
+                setPlayingKey(req.key);
+                setLiveAnnouncement(
+                  `Playing preview of ${req.title} by ${req.artist}.`
+                );
+                return;
+              }
+            } catch {
+              // Fall through to error notice below.
+            }
+          }
+        }
+
         if (playbackRequestIdRef.current === requestId) {
           activeAudioKeyRef.current = null;
           activeClipWindowRef.current = null;
           setPlayingKey(null);
-          setLiveAnnouncement(`Could not play preview of ${req.title}.`);
+          const msg = `Could not play preview of ${req.title}.`;
+          setPreviewNotice(msg);
+          setLiveAnnouncement(msg);
         }
       }
     },
-    [playingKey]
+    [fetchFreshPreviewUrl, playingKey]
   );
 
   const persistMusicCard = useCallback(
@@ -3387,6 +3488,22 @@ export function MusicTwinExperience() {
       <p role="status" aria-live="polite" className="sr-only">
         {liveAnnouncement}
       </p>
+
+      <AnimatePresence initial={false}>
+        {previewNotice && (
+          <motion.p
+            key={previewNotice}
+            role="alert"
+            initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
+            transition={{ duration: prefersReducedMotion ? 0.12 : 0.2 }}
+            className="mb-4 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-medium text-rose-900"
+          >
+            {previewNotice}
+          </motion.p>
+        )}
+      </AnimatePresence>
 
       {/* Top Editorial Header */}
       <header className="mb-6 flex items-start justify-between gap-4 border-b border-zinc-200 pb-5 sm:items-end">
