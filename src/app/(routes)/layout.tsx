@@ -1,6 +1,7 @@
 import { Suspense } from "react";
 import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
+import { Analytics } from "@vercel/analytics/next";
 import "@/styles/globals.css";
 import { AuthGate } from "@/components/AuthGate";
 
@@ -56,6 +57,9 @@ export default function RootLayout({
           fallback={<div className="min-h-dvh flex-1 bg-white" />}
         >
           <AuthGate>{children}</AuthGate>
+        </Suspense>
+        <Suspense fallback={null}>
+          <Analytics />
         </Suspense>
       </body>
     </html>
